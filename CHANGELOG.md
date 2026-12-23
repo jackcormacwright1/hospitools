@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.2.2 (not yet released)
+
+Fixes for three problems found by an independent review of 0.2.1, all in
+`beds`.
+
+- **Patients could still vanish from today's occupancy.** A group whose
+  patients were all admitted before the period, and which admitted nobody
+  during it (a long-stay ward, a ward closed to admissions), was never
+  created, so its patients were not counted, with every check passing. Every
+  open stay in the table is now in the simulation. Such a group gets no new
+  admissions; its lengths of stay come from earlier stays there if any
+  finished, and otherwise its patients are kept in a bed throughout. Either
+  way a check fails and says what was assumed.
+- **A refit range is now what it says it is.** In 0.2.1 the range was
+  stretched to take in the bed number whenever the number fell outside it,
+  which hid information and made the stated percentiles untrue. Now each refit
+  is compared with the original data simulated on the same random numbers and
+  the same number of runs, and the range is the bed number plus the middle 95%
+  of those differences. It is never adjusted afterwards. If nearly every refit
+  lands on one side of the answer, the range is reported as it is and a new
+  check fails.
+- **A scenario that could not reach the period changed the baseline.** A
+  change starting a year later lengthened the warm-up, which shifted every
+  random draw. Two fixes: such changes no longer count towards the warm-up,
+  and random numbers are now drawn from the last night backwards, so a longer
+  warm-up adds earlier nights without altering any night already simulated.
+  The length of the warm-up can no longer change an answer, whatever the
+  reason for it.
+
+Bed numbers for a given seed differ slightly from 0.2.1 once more, for the
+same reason as before: the random numbers are organised differently. That is
+simulation noise, not a change of method.
+
 ## 0.2.1
 
 Fixes for five problems found by an independent review of 0.2.0, all in
@@ -34,11 +67,14 @@ should upgrade.
 
 ### Also changed
 
-- **Refit ranges no longer include simulation noise.** Every refit is now
-  simulated with the same random numbers, so two refits differ only because
+- **Refit ranges include far less simulation noise.** Every refit is now
+  simulated with the same random numbers, so two refits differ mainly because
   their data differ. Identical weeks reshuffled used to give a range of 99 to
-  107; they now give a range a bed or two wide.
-- The bed number itself always lies inside its own range.
+  107; they now give a range a bed or two wide. (This entry first said the
+  noise was removed. Common random numbers reduce it a great deal; they do not
+  guarantee its removal.)
+- The reported range was widened where needed to take in the bed number
+  itself. That was a mistake, undone in 0.2.2.
 - The result says how many refits a range rests on and that 20 is a rough
   guide: use 100 before relying on a range and 500 or more for a formal report.
 - Because the random numbers are organised differently, **bed numbers for a

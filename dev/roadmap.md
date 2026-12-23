@@ -44,6 +44,12 @@ No new questions answered; the ground the simulators will stand on.
 - [x] Five faults in `beds` found by independent review of 0.2.0, and one of the same kind in `compare`, each with a regression test
 - [x] Refit ranges no longer count simulation noise as uncertainty
 
+## 0.2.2: review fixes (built, not yet released)
+
+- [x] Three faults in `beds` found by independent review of 0.2.1, each with a regression test
+- [x] Refit ranges built from paired differences and never adjusted afterwards
+- [x] Random numbers drawn backwards in time, so the warm-up length cannot change an answer
+
 ## 0.3.0: outputs people can use
 
 Two items raised by the same review come first, because they change what a

@@ -300,3 +300,124 @@ def test_refit_ranges_do_not_count_simulation_noise_as_uncertainty():
     assert ranges["core beds high"] - ranges["core beds low"] <= 2
     assert ranges["core beds low"] <= result.headline["core beds (enough on 85% of nights)"] <= ranges["core beds high"]
     assert any("Use refits=100 before relying on a range" in line for line in result.assumptions)
+
+
+# ---- found by review of 0.2.1 ------------------------------------------------------------------
+
+
+def with_a_ward_that_admits_nobody(finished_earlier: bool):
+    """Medical patients arriving daily, plus a rehabilitation ward whose patients all came in before the period."""
+    rng = np.random.default_rng(0)
+    days = pd.date_range("2026-01-01", periods=200, freq="D")
+    end = pd.Timestamp("2026-07-20")
+    admitted = days.repeat(rng.poisson(5, size=200)) + pd.Timedelta(hours=10)
+    medical = pd.DataFrame({"admitted": admitted, "discharged": admitted + pd.Timedelta(days=15), "ward": "Medical"})
+    medical.loc[medical["discharged"] >= end, "discharged"] = pd.NaT
+    long_ago = pd.date_range("2025-09-01", periods=12, freq="D") + pd.Timedelta(hours=11)
+    rehab = pd.DataFrame({"admitted": long_ago, "discharged": pd.NaT, "ward": "Rehabilitation"})
+    parts = [medical, rehab]
+    if finished_earlier:  # two more who came in before the period and went home during it
+        earlier = pd.DataFrame({"admitted": pd.to_datetime(["2025-10-01 09:00", "2025-10-05 09:00"]), "ward": "Rehabilitation"})
+        parts.append(earlier.assign(discharged=earlier["admitted"] + pd.to_timedelta([140, 190], unit="D")))
+    stays = pd.concat(parts, ignore_index=True)
+    return stays, int(medical["discharged"].isna().sum()), dict(period_start="2026-01-01", period_end=end)
+
+
+@pytest.mark.parametrize("finished_earlier", [False, True])
+def test_patients_in_a_ward_that_admitted_nobody_are_still_counted(finished_earlier):
+    # streams were built from admissions inside the period, so 12 long-stay patients vanished with every check passing
+    stays, medical_in, period = with_a_ward_that_admits_nobody(finished_earlier)
+    result = ht.beds(stays, group="ward", start_from="current", horizon=2, runs=100, refits=4, **period)
+    first_night = result.to_frame().set_index(["group", "time"])["mean"].xs(pd.Timestamp("2026-07-21"), level="time")
+    # with nothing to learn from they all stay; with two earlier stays to learn from, the odd one may go home
+    assert first_night["Rehabilitation"] == pytest.approx(12, abs=1.5 if finished_earlier else 0.01)
+    assert first_night["all"] == pytest.approx(medical_in + 12, abs=6)  # everyone in hospital today is there
+    streams = result.details["streams"].set_index("group")
+    assert streams.loc["Rehabilitation", "still in hospital"] == 12 and streams.loc["Rehabilitation", "admissions per day"] == 0
+    failed = result.diagnostics().query("not passed").set_index("check")["detail"]
+    assert list(failed.index) == ["every group with patients in hospital admitted someone during the period"]
+    assert "12 in 'Rehabilitation'" in failed.iloc[0]
+    assert ("earlier stays there" if finished_earlier else "kept in a bed throughout") in failed.iloc[0]
+    ranges = result.details["ranges"].set_index("group")
+    assert ranges.loc["Rehabilitation", "core beds low"] >= 10  # and they are there in every refit too
+    # a planning year has no admissions to simulate for that ward, and says so instead of passing quietly
+    planning = ht.beds(stays, group="ward", horizon=60, runs=60, refits=0, **period)
+    assert planning.details["beds"].set_index("group").loc["Rehabilitation", "mean occupied"] == 0
+    assert "a planning-year answer leaves them out" in planning.diagnostics().query("not passed")["detail"].iloc[0]
+
+
+def test_a_refit_range_is_the_answer_plus_how_far_the_refits_moved():
+    # the range used to be stretched to take in the answer whenever the answer fell outside it
+    days = pd.date_range("2026-01-05", periods=140, freq="D")
+    admitted = days.repeat(20) + pd.Timedelta(hours=9)
+    nights = pd.to_timedelta(np.tile(np.arange(1, 6), len(admitted) // 5), unit="D")
+    stays = pd.DataFrame({"admitted": admitted, "discharged": admitted + nights})
+    stays.loc[stays["discharged"] >= pd.Timestamp("2026-05-25"), "discharged"] = pd.NaT
+    result = ht.beds(stays, period_start="2026-01-05", period_end="2026-05-25", horizon=120)
+    ranges = result.details["ranges"].iloc[-1]
+    core = result.headline["core beds (enough on 85% of nights)"]
+    # twenty identical weeks reshuffled are all but identical, so the refits barely move and the range hugs the answer
+    assert ranges["core beds low"] <= core <= ranges["core beds high"] and ranges["core beds high"] - ranges["core beds low"] <= 2
+    assert "the bed numbers sit inside their own ranges" in result.diagnostics().query("passed")["check"].tolist()
+    assert any("cancels most of the simulation noise, though not all of it" in line for line in result.assumptions)
+    # when the refits all land on one side of the answer, the range is reported as it is and a check fails
+    import sys
+
+    module = sys.modules["hospitools.beds"]
+    original = module._resample
+
+    def shifted(data, begin, finish, rng):  # every reshuffled copy loses a quarter of its admissions
+        copy = original(data, begin, finish, rng)
+        return copy[np.arange(len(copy)) % 4 != 0]
+
+    module._resample = shifted
+    try:
+        lopsided = ht.beds(stays, period_start="2026-01-05", period_end="2026-05-25", horizon=120)
+    finally:
+        module._resample = original
+    low_side = lopsided.details["ranges"].iloc[-1]
+    assert low_side["core beds high"] < lopsided.headline["core beds (enough on 85% of nights)"]  # not stretched to fit
+    failed = lopsided.diagnostics().query("not passed")
+    assert failed["check"].tolist() == ["the bed numbers sit inside their own ranges"]
+    assert "does not contain it" in failed["detail"].iloc[0]
+
+
+def test_a_scenario_that_cannot_reach_the_period_changes_nothing_not_even_the_warm_up(hospital):
+    # a change starting a year later lengthened the warm-up, which shifted every random draw and so the baseline
+    settings = dict(split="admission_method", period_start=hospital.start, period_end=hospital.end, horizon=7, runs=80, refits=0)
+    alone = ht.beds(hospital.spells, **settings)
+    later = ht.Scenario("longer stays next year", stay=1.2, starts=hospital.end + pd.Timedelta(days=365))
+    with_later = ht.beds(hospital.spells, scenarios=[later], **settings)
+    assert with_later.headline == alone.headline
+    assert with_later.to_frame().equals(alone.to_frame())
+    warm_up = [line for line in alone.assumptions if "nights first" in line]
+    assert warm_up == [line for line in with_later.assumptions if "nights first" in line]
+    compared = with_later.details["scenarios"].set_index("scenario")
+    assert compared.loc["longer stays next year"].tolist() == compared.loc["baseline"].tolist()
+    # and a change that does reach the period, and needs a longer warm-up, still leaves the baseline exactly as it was
+    now = ht.Scenario("longer stays now", stay=1.5)
+    with_now = ht.beds(hospital.spells, scenarios=[now], **settings)
+    assert [line for line in with_now.assumptions if "nights first" in line] != warm_up  # the warm-up did grow
+    assert with_now.headline == alone.headline and with_now.to_frame().equals(alone.to_frame())
+    grown = with_now.details["scenarios"].set_index("scenario")
+    assert grown.loc["longer stays now", "mean occupied"] > grown.loc["baseline", "mean occupied"]
+
+
+def test_a_longer_warm_up_cannot_change_the_nights_that_follow_even_with_surges(hospital):
+    import sys
+
+    module = sys.modules["hospitools.beds"]
+    short = module._surge_paths(5, 50, 0.9, 0.1, np.random.default_rng(3))
+    long = module._surge_paths(5, 80, 0.9, 0.1, np.random.default_rng(3))
+    assert np.array_equal(long[:, -50:], short)  # the extra nights are added in front, and nothing else moves
+    assert np.exp(0.1 * 3) > long.max() and long.mean() == pytest.approx(1, abs=0.05)
+
+    data, begin, finish, _, _ = module._prepare(hospital.spells, "admitted", "discharged", "ward_group", "admission_method", [], hospital.start, hospital.end)
+    model = module._fit(data, begin, finish, [])
+    model.surges = {kind: (0.9, 0.1) for kind in model.surges}  # a hospital with busy and quiet spells
+    longest = max(int(s.pool.nights.max()) for s in model.streams)
+    baseline = module.BASELINE
+    enough = module._simulate(model, baseline, 30, 20, 7, longest + 1)
+    more = module._simulate(model, baseline, 30, 20, 7, longest + 90)
+    for group in enough:
+        assert np.array_equal(enough[group], more[group])
