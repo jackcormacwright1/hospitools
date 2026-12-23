@@ -2,8 +2,12 @@
 
 What every tool means by time, a patient, a resource and a scenario. Written
 before the second simulator exists, so that tools built separately can later
-be joined without translation. Draft for discussion: nothing here is
-implemented beyond what the "today" lines say.
+be joined without translation. The "today" lines say what is implemented.
+
+Decisions taken (December 2026): tables are held in an internal `Intervals`
+object; capacity is described as a table; a scenario's dates live on the
+scenario, with `combine` for staggered changes; none of the core is public
+until 1.0.
 
 The rule for adopting any of it: **write the convention first, move code into
 a shared core only when a second tool needs the same thing.** Abstractions
@@ -24,9 +28,9 @@ by the day it ended in one tool and by the midnight itself in the other).
 | The future | Starts at `period_end`. The first forecast step is the one beginning at `period_end` |
 | Dates as text | Read only when nothing has to be guessed |
 
-Today: all four tools follow this as of 0.1.3. Still to do: one shared
-function that turns (`period_start`, `period_end`, step) into the list of
-steps, used by every tool instead of each building its own.
+Today (0.2): implemented in `hospitools/_core.py` (`steps`, `whole_weeks`,
+`moments`, `to_step`) and used by `occupancy`, `forecast` and `beds`.
+`tests/test_core.py` holds one test that all three label time the same way.
 
 Open question: clocks changing. A wall-clock day is 23 or 25 hours twice a
 year. Hourly tools currently ignore this. It matters for hourly forecasts in
@@ -53,11 +57,12 @@ Rules that follow:
 - A missing stream value is kept under `(missing)` and reported.
 - A yes/no column is read one way everywhere (`as_flags`).
 
-Today: `occupancy`, `beds` and `forecast` each read this shape through
-`resolve_columns` with their own role names (`start`/`end`, `when`). Proposed
-for 0.2: one internal `Intervals` object built once from a table and a column
-mapping, holding the validated columns and the period, which each tool then
-reads. Tools keep their current arguments; the object is internal.
+Today (0.2): `_core.read_intervals` builds one internal `Intervals` object
+from a table and a column mapping: validated `start` and `end`, stream columns
+as text with `(missing)` kept, flags as true/false, the period, and notes on
+anything done to the data. `occupancy`, `beds` and `forecast` all read their
+tables through it. Tools keep their own arguments; the object is internal.
+`compare` does not use it: it has no time.
 
 `links` is what the whole-hospital model would need (which attendance became
 which spell). No tool uses it yet. The synthetic hospital already provides it,
@@ -108,11 +113,17 @@ Rules:
 - **Compared on the same randomness.** Every scenario sees the same simulated arrivals as the baseline, so a difference is the scenario and not chance.
 - **Composable.** Two scenarios can be combined into a third, and the order must not matter where it logically should not.
 
-Today: `beds` has `Scenario(admissions, stay, divert, long_stay, groups)`.
-That covers demand, duration and routing for one tool. Proposed for 0.2:
-keep those arguments working, add `starts`/`ends` for timing, and define how a
-simulator declares which kinds of change it supports, so that passing a
-capacity change to a tool with no resources is refused by name.
+Today (0.2): `hospitools.scenarios.Scenario` has `admissions`, `stay`,
+`divert`, `long_stay`, `groups`, `starts` and `ends`, and
+`Scenario.combine(name, a, b, ...)`. A scenario reports which kinds of change
+it makes (`kinds()`), each simulator declares which it supports, and
+`check_scenarios` refuses the rest by name. `beds` supports demand, duration,
+routing and timing. Changes are applied in a fixed order (duration, long
+stays, routing), which is what makes combining order-free.
+
+Still to do: capacity changes, when the first tool with resources exists.
+Timing applies to patients by admission date; a change to patients already in
+hospital on the start date is only modelled when starting from today.
 
 ## 5. Uncertainty
 
@@ -131,9 +142,12 @@ Rules:
 - A headline number from a simulator is followed by its range whenever refits were run, and by a plain statement that none was when they were not.
 - Refits resample whole blocks of time (weeks), not single rows, so that busy spells stay together.
 
-Today: `beds` does this. `forecast` reports variation (the prediction
-interval) and tests it honestly on held-back data; its parameter uncertainty
-is inside that interval and is not separated out.
+Today (0.2): `beds` does this, with refits on by default (20). The shape
+every simulator should return is `details["ranges"]`: one row per group, with
+`<figure> low` and `<figure> high` columns holding the middle 95% of refits,
+and the headline repeating the whole-hospital range. `forecast` reports
+variation (the prediction interval) and tests it honestly on held-back data;
+its parameter uncertainty is inside that interval and is not separated out.
 
 ## 6. Results
 
@@ -144,9 +158,8 @@ Two additions the conventions above imply:
 - **Column names in result tables are fixed words:** `time`, `group`, `mean`, `low`, `median`, `high`. A tool that needs another states why.
 - **A result can be the input to another tool.** `forecast` output passed to `beds` as its arrivals is the first case (0.8). For that, a result needs to carry its period and step, not only a table.
 
-## What to decide before building any of this
+## Still open
 
-1. Is `Intervals` worth an object, or is a validated DataFrame with agreed column names enough?
-2. Should capacity schedules be tables (easy to load from a spreadsheet) or functions of time (more flexible)? This document assumes tables.
-3. Does a scenario's timing belong on the scenario or on each change inside it?
-4. How much of this should be public? Proposal: none of it until 1.0, so it can change freely.
+1. Clocks changing in hourly data (section 1).
+2. Whether a result should carry its period and step as fields, ready for one tool to feed another (section 6). Needed by 0.8; cheaper to add when the first pair of tools is linked.
+3. Whether scenarios should be able to change patients already in hospital on the start date in a planning-year run.

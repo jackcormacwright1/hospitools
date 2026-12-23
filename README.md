@@ -6,7 +6,7 @@ Give it your own table, say which columns to use, and get an answer with its
 assumptions and checks attached. Four tools so far: bed occupancy, forecasting,
 a bed simulator and group comparison.
 
-**Status: alpha (0.1).** The tools work and are tested against a synthetic
+**Status: alpha (0.2).** The tools work and are tested against a synthetic
 hospital whose true numbers are known. The interface may still change.
 
 A worked tour is in [examples/first_look.ipynb](examples/first_look.ipynb).
@@ -25,6 +25,7 @@ result.to_frame()          # the full output, ready to export
 result.assumptions         # what the tool assumed, in plain words
 result.diagnostics()       # what it checked, and whether each check passed
 result.plot()              # the standard chart
+result.to_excel("occupancy.xlsx")   # all of the above in one workbook
 ```
 
 Every tool returns the same kind of result object, so you read every answer the
@@ -120,10 +121,13 @@ beds** (enough on 95%) as whole numbers.
 - `start_from="current"` starts from the patients in hospital now, for the
   next few weeks, instead of a planning year.
 - A `Scenario` changes admissions, shortens stays, diverts flagged patients or
-  caps long stays, for every group or some. Every scenario sees the same
-  simulated arrivals, so the difference is the scenario and not chance.
-- `refits=30` refits the model to reshuffled copies of the data to show how
-  far the bed numbers could move. It is slower, and worth it before a decision.
+  caps long stays, for every group or some, for good or between two dates
+  (`starts=`, `ends=`). `Scenario.combine` puts several together. Every
+  scenario sees the same simulated arrivals, so the difference is the scenario
+  and not chance.
+- Each bed number comes with a range, from refitting the model to reshuffled
+  copies of the data. It shows how far the answer could move because the data
+  are one sample of what the hospital can do. `refits=0` skips it.
 
 ### Comparing groups
 
@@ -231,6 +235,7 @@ clinics, and analysers for time-to-event and association. The plans are in
 pip install hospitools                   # the tools (needs only numpy and pandas)
 pip install "hospitools[plot]"           # with still charts (matplotlib)
 pip install "hospitools[interactive]"    # with interactive charts (plotly)
+pip install "hospitools[excel]"          # to save results as Excel workbooks
 pip install "hospitools[forecast]"       # with the gradient boosting and Prophet forecast methods
 ```
 

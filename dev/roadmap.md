@@ -1,7 +1,8 @@
 # Roadmap
 
-Status at the time of writing: 0.1.2 is on PyPI. The hardening pass (0.1.3) is
-built and waiting to be released.
+Status at the time of writing: 0.1.3 is on PyPI. 0.2.0 is built and waiting
+to be released, apart from real-data validation, which is ongoing work
+outside this repository.
 
 Two rules shape everything below.
 
@@ -18,7 +19,7 @@ Numbering: the third number is fixes only; the second adds tools without
 breaking anything; the first changes when existing code would break or the
 promise to users changes.
 
-## 0.1.3: hardening (built, not yet released)
+## 0.1.3: hardening (released)
 
 - [x] Every tool run against awkward tables, each case kept as a test
 - [x] Dates never guessed: ambiguous day/month text, numbers and mixed time zones are refused
@@ -32,11 +33,11 @@ promise to users changes.
 
 No new questions answered; the ground the simulators will stand on.
 
-- Conventions for time, patients and events, resources and scenarios written down and applied to the four existing tools (core-conventions.md)
-- One `Scenario` that every simulator accepts
-- `refits` made fast enough in `beds` to be worth leaving on, and the same interface defined for every simulator to come
-- `result.to_excel(path)`: results, assumptions and checks in one workbook
-- Independent validation on real hospital data begins, under that organisation's governance and outside this repository. Only the write-up comes back here. It is listed this early on purpose: it is the item most likely to change everything after it
+- [x] Conventions for time, patients and events and scenarios written down and applied to the existing tools (core-conventions.md). Resources are written down and wait for the first tool that has them
+- [x] One `Scenario` that every simulator accepts, with dates and combining
+- [x] `refits` fast enough in `beds` to be on by default, and the shape of the answer defined for every simulator to come
+- [x] `result.to_excel(path)`: results, assumptions and checks in one workbook
+- [ ] Independent validation on real hospital data begins, under that organisation's governance and outside this repository, following validation-protocol.md. Only the write-up comes back here. It is listed this early on purpose: it is the item most likely to change everything after it
 
 ## 0.3.0: outputs people can use
 

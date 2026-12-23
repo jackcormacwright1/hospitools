@@ -50,7 +50,7 @@ def test_occupancy_is_admissions_times_stay():
     admitted = days.repeat(rng.poisson(20, size=200)) + pd.Timedelta(hours=10)
     table = pd.DataFrame({"admitted": admitted, "discharged": admitted + pd.Timedelta(days=3)})
     table.loc[table["discharged"] >= "2026-07-20", "discharged"] = pd.NaT
-    result = ht.beds(table, period_start="2026-01-01", period_end="2026-07-20", horizon=120, runs=100)
+    result = ht.beds(table, period_start="2026-01-01", period_end="2026-07-20", horizon=120, runs=100, refits=0)
     rate = len(table) / 200
     assert result.headline["mean occupied"] == pytest.approx(3 * rate, rel=0.03)  # 3 nights each
     core = result.headline["core beds (enough on 85% of nights)"]
@@ -81,7 +81,7 @@ def test_groups_that_share_need_fewer_beds(baseline):
 
 def test_leaving_out_patients_still_in_hospital_loses_beds(hospital, first_year, baseline):
     spells, cut = first_year
-    finished_only = ht.beds(spells.dropna(subset=["discharged"]), split="admission_method", period_start=hospital.start, period_end=cut, runs=150)
+    finished_only = ht.beds(spells.dropna(subset=["discharged"]), split="admission_method", period_start=hospital.start, period_end=cut, runs=150, refits=0)
     assert finished_only.headline["mean occupied"] < 0.97 * baseline.headline["mean occupied"]
     assert "simulation matches occupancy in the data" in finished_only.diagnostics()["check"].tolist()
 
@@ -89,7 +89,7 @@ def test_leaving_out_patients_still_in_hospital_loses_beds(hospital, first_year,
 def test_scenarios_move_beds_the_right_way(hospital, first_year):
     spells, cut = first_year
     result = ht.beds(
-        spells, group="ward_group", split="admission_method", period_start=hospital.start, period_end=cut, runs=100,
+        spells, group="ward_group", split="admission_method", period_start=hospital.start, period_end=cut, runs=100, refits=0,
         scenarios=[
             ht.Scenario("more", admissions=1.05),
             ht.Scenario("shorter", stay=0.9),
@@ -115,7 +115,7 @@ def test_scenarios_move_beds_the_right_way(hospital, first_year):
 
 def test_starting_from_the_patients_in_hospital_now(hospital, first_year):
     spells, cut = first_year
-    result = ht.beds(spells, split="admission_method", period_start=hospital.start, period_end=cut, start_from="current", horizon=28, runs=150)
+    result = ht.beds(spells, split="admission_method", period_start=hospital.start, period_end=cut, start_from="current", horizon=28, runs=150, refits=0)
     in_hospital = int(spells["discharged"].isna().sum())
     table = result.to_frame()
     assert len(table) == 28 and table["time"].iloc[0] == cut + pd.Timedelta(days=1)  # the midnight that closes the first day
@@ -128,11 +128,11 @@ def test_starting_from_the_patients_in_hospital_now(hospital, first_year):
         known = hospital.spells[hospital.spells["admitted"] < later].copy()
         known.loc[known["discharged"] >= later, "discharged"] = pd.NaT
         ahead = ht.beds(known, split="admission_method", period_start=later - pd.Timedelta(days=365), period_end=later,
-                        start_from="current", horizon=28, runs=100).to_frame()
+                        start_from="current", horizon=28, runs=100, refits=0).to_frame()
         actual = midnight_census(hospital.spells, pd.date_range(later, periods=28, freq="D"))
         inside.append(np.mean((actual >= ahead["low"]) & (actual <= ahead["high"])))
     assert np.mean(inside) == pytest.approx(0.9, abs=0.12)
-    nobody = ht.beds(spells.dropna(subset=["discharged"]), period_start=hospital.start, period_end=cut, start_from="current", horizon=14, runs=50)
+    nobody = ht.beds(spells.dropna(subset=["discharged"]), period_start=hospital.start, period_end=cut, start_from="current", horizon=14, runs=50, refits=0)
     assert "there are patients in hospital to start from" in nobody.diagnostics().query("not passed")["check"].tolist()
 
 
@@ -161,16 +161,19 @@ def test_refits_give_a_range(hospital, first_year, baseline):
     assert ranges["core beds low"] - 5 <= core <= ranges["core beds high"] + 5
     assert result.headline["core beds range from refitting"] == f"{ranges['core beds low']} to {ranges['core beds high']}"
     assert ht.beds(spells, **kwargs).details["ranges"].equals(result.details["ranges"])  # same seed, same answer
-    assert "ranges" not in baseline.details
-    assert any("refits=30" in line for line in baseline.assumptions)
+    assert "ranges" in baseline.details  # on by default
+    assert any("refitting the whole model 20 times" in line for line in baseline.assumptions)
+    without = ht.beds(spells, split="admission_method", period_start=hospital.start, period_end=cut, runs=90, refits=0)
+    assert "ranges" not in without.details and "core beds range from refitting" not in without.headline
+    assert any("refits=0" in line for line in without.assumptions)
 
 
 def test_checks_catch_awkward_extracts(hospital):
-    result = ht.beds(hospital.spells, runs=50, horizon=30)  # holds stays from before the period, and no period_start
+    result = ht.beds(hospital.spells, runs=50, horizon=30, refits=0)  # holds stays from before the period, and no period_start
     assert "admissions are spread evenly from the first row" in result.diagnostics().query("not passed")["check"].tolist()
     days = pd.date_range("2026-01-01", periods=60, freq="D")
     tiny = pd.DataFrame({"admitted": days, "discharged": days + pd.Timedelta(days=2), "ward": ["A"] * 50 + ["B"] * 10})
-    failed = ht.beds(tiny, group="ward", runs=20, horizon=30).diagnostics().query("not passed")
+    failed = ht.beds(tiny, group="ward", runs=20, horizon=30, refits=0).diagnostics().query("not passed")
     assert failed["check"].tolist() == ["every stream has enough stays"] and "B" in failed["detail"].iloc[0]
 
 
@@ -191,5 +194,5 @@ def test_chart_and_errors(baseline, first_year):
         ht.beds(spells, scenarios=[ht.Scenario("x", divert={"sdec": 1.0})])
     with pytest.raises(ValueError, match="divert share"):
         ht.Scenario("x", divert={"sdec": 1.5})
-    with pytest.raises(ht.ColumnError, match="end before they start"):
+    with pytest.raises(ht.ColumnError, match="'discharged' is before 'admitted'"):
         ht.beds(spells.assign(discharged=spells["admitted"] - pd.Timedelta(days=1)))

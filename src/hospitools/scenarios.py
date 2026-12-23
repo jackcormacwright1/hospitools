@@ -1,0 +1,165 @@
+"""Scenarios: what is different from the baseline. One kind, accepted by every simulator."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field, fields
+
+import numpy as np
+import pandas as pd
+
+from hospitools.columns import as_moment
+
+# what each field changes, in the words of dev/core-conventions.md
+KINDS = {"admissions": "demand", "stay": "duration", "long_stay": "duration", "divert": "routing"}
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """A change to demand, applied to individual simulated patients.
+
+    Parameters
+    ----------
+    name
+        What to call it in the output. ``"baseline"`` is reserved for the
+        unchanged case every scenario is compared with.
+    admissions
+        Multiplies admissions: 1.03 is 3% more.
+    stay
+        Multiplies the average stay: 0.9 is stays 10% shorter. A stay cannot
+        fall below one night, so longer stays shorten a little more to make
+        the average come out right.
+    divert
+        Patients who would no longer be admitted: ``{"sdec_eligible": 0.5}``
+        removes half the admissions where the column ``sdec_eligible`` is yes.
+    long_stay
+        ``(threshold, target, share)``: of stays of ``threshold`` nights or
+        more, ``share`` are cut to ``target`` nights.
+    groups
+        Apply the change to these groups only. Leave out for all of them.
+    starts, ends
+        When the change holds: patients admitted from ``starts`` up to, but
+        not including, ``ends``. Leave out for "from the beginning" and
+        "for good".
+
+    Examples
+    --------
+    >>> import hospitools as ht
+    >>> growth = ht.Scenario("3% more admissions", admissions=1.03)
+    >>> winter_ward = ht.Scenario("shorter stays from October", stay=0.9, groups="Elderly care", starts="2027-10-01")
+    >>> both = ht.Scenario.combine("growth and shorter stays", growth, winter_ward)
+    >>> [part.name for part in both.parts]
+    ['3% more admissions', 'shorter stays from October']
+    """
+
+    name: str
+    admissions: float = 1.0
+    stay: float = 1.0
+    divert: Mapping[str, float] = field(default_factory=dict)
+    long_stay: tuple[int, int, float] | None = None
+    groups: tuple[str, ...] | None = None
+    starts: str | pd.Timestamp | None = None
+    ends: str | pd.Timestamp | None = None
+    _parts: tuple = field(default=(), repr=False, compare=False)
+
+    def __post_init__(self):
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("a scenario needs a name")
+        if self.name.strip().lower() == "baseline":
+            raise ValueError("'baseline' is the name of the unchanged case every scenario is compared with: choose another")
+        for label in ("admissions", "stay"):
+            value = getattr(self, label)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+                raise ValueError(f"{label} must be a number, got {value!r}")
+        if self.admissions < 0 or self.stay <= 0:
+            raise ValueError("admissions cannot be negative and stay must be positive")
+        if not isinstance(self.divert, Mapping):
+            raise ValueError("divert must be a dictionary of column name to share, such as {'sdec_eligible': 0.5}")
+        if any(not 0 <= share <= 1 for share in self.divert.values()):
+            raise ValueError("each divert share must be between 0 and 1")
+        if self.long_stay is not None:
+            if len(self.long_stay) != 3:
+                raise ValueError("long_stay must be (threshold, target, share), such as (21, 14, 0.5)")
+            threshold, target, share = self.long_stay
+            if not 1 <= target <= threshold:
+                raise ValueError("long_stay needs a target of at least 1 night and no more than the threshold")
+            if not 0 <= share <= 1:
+                raise ValueError("the long_stay share must be between 0 and 1")
+        if self.groups is not None:
+            groups = (self.groups,) if isinstance(self.groups, str) else tuple(str(g) for g in self.groups)
+            object.__setattr__(self, "groups", groups)
+        for label in ("starts", "ends"):
+            if getattr(self, label) is not None:
+                object.__setattr__(self, label, as_moment(getattr(self, label), label).normalize())
+        if self.starts is not None and self.ends is not None and self.ends <= self.starts:
+            raise ValueError("a scenario's ends must be after its starts")
+
+    @property
+    def parts(self) -> tuple[Scenario, ...]:
+        """The single changes this scenario is made of: itself, unless it was built with ``combine``."""
+        return self._parts or (self,)
+
+    @classmethod
+    def combine(cls, name: str, *scenarios: Scenario) -> Scenario:
+        """Several scenarios happening together, under one name.
+
+        Each keeps its own groups and dates, so this is how to describe
+        changes that start at different times or apply to different wards.
+        The order they are given in does not change the result.
+        """
+        if len(scenarios) < 2 or any(not isinstance(s, Scenario) for s in scenarios):
+            raise ValueError("combine needs a name followed by two or more scenarios")
+        flat = tuple(part for scenario in scenarios for part in scenario.parts)
+        flat = tuple(sorted(flat, key=lambda part: (part.name, repr(part))))  # so the order given cannot matter
+        return cls(name, _parts=flat)
+
+    def kinds(self) -> set[str]:
+        """Which kinds of change this scenario makes: demand, duration, routing, timing."""
+        found = set()
+        for part in self.parts:
+            defaults = {f.name: f.default for f in fields(part) if f.name in KINDS}
+            found |= {KINDS[label] for label in KINDS if getattr(part, label) not in (defaults[label], {}, None)}
+            if part.starts is not None or part.ends is not None:
+                found.add("timing")
+        return found
+
+    def columns(self) -> set[str]:
+        """The yes/no columns this scenario needs in the table."""
+        return {column for part in self.parts for column in part.divert}
+
+    def active(self, dates: pd.DatetimeIndex):
+        """For a single change: true on the dates it holds."""
+        on = np.ones(len(dates), dtype=bool)
+        if self.starts is not None:
+            on = on & (dates >= self.starts)
+        if self.ends is not None:
+            on = on & (dates < self.ends)
+        return on
+
+
+def _baseline() -> Scenario:
+    scenario = Scenario("unchanged")
+    object.__setattr__(scenario, "name", "baseline")  # the one scenario allowed this name
+    return scenario
+
+
+BASELINE = _baseline()
+
+
+def check_scenarios(scenarios, tool: str, supports: set[str], groups=None) -> list[Scenario]:
+    """Check a list of scenarios against what one simulator can do, refusing by name anything it cannot."""
+    scenarios = list(scenarios)
+    if any(not isinstance(s, Scenario) for s in scenarios):
+        raise ValueError("scenarios must be hospitools.Scenario objects")
+    names = [s.name for s in scenarios]
+    if len(set(names)) < len(names):
+        raise ValueError(f"two scenarios share a name: {sorted({n for n in names if names.count(n) > 1})}")
+    for scenario in scenarios:
+        beyond = sorted(scenario.kinds() - supports)
+        if beyond:
+            raise ValueError(f"scenario {scenario.name!r} changes {beyond}, which {tool} cannot simulate. It supports {sorted(supports)}")
+        if groups is not None:
+            unknown = sorted({g for part in scenario.parts for g in (part.groups or ())} - set(groups))
+            if unknown:
+                raise ValueError(f"scenario {scenario.name!r} names groups that are not in the data: {unknown}")
+    return scenarios

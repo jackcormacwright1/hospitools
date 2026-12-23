@@ -25,77 +25,15 @@ import numpy as np
 import pandas as pd
 
 from hospitools.charts import Chart, Layer
-from hospitools.columns import (
-    MISSING_GROUP,
-    ColumnError,
-    as_flags,
-    as_moment,
-    copied_rows_check,
-    label_groups,
-    resolve_columns,
-    whole_number,
-)
+from hospitools._core import read_intervals
+from hospitools.columns import MISSING_GROUP, ColumnError, copied_rows_check, whole_number
+from hospitools.scenarios import BASELINE, Scenario, check_scenarios
 from hospitools.results import Check, Result
 
 _WARMUP = 365  # nights simulated before the period, so that long-stay patients are in place
 _MIN_STAYS = 30
+_SUPPORTS = {"demand", "duration", "routing", "timing"}  # the kinds of scenario change this simulator can make
 ALL = "all"
-
-
-@dataclass(frozen=True)
-class Scenario:
-    """A change to demand, applied to individual simulated patients.
-
-    Parameters
-    ----------
-    name
-        What to call it in the output.
-    admissions
-        Multiplies admissions: 1.03 is 3% more.
-    stay
-        Multiplies the average stay: 0.9 is stays 10% shorter. A stay cannot
-        fall below one night, so longer stays shorten a little more to make
-        the average come out right.
-    divert
-        Patients who would no longer be admitted: ``{"sdec_eligible": 0.5}``
-        removes half the admissions where the column ``sdec_eligible`` is true.
-    long_stay
-        ``(threshold, target, share)``: of stays of ``threshold`` nights or
-        more, ``share`` are cut to ``target`` nights.
-    groups
-        Apply the change to these groups only. Leave out for all of them.
-    """
-
-    name: str
-    admissions: float = 1.0
-    stay: float = 1.0
-    divert: Mapping[str, float] = field(default_factory=dict)
-    long_stay: tuple[int, int, float] | None = None
-    groups: tuple[str, ...] | None = None
-
-    def __post_init__(self):
-        if self.admissions < 0 or self.stay <= 0:
-            raise ValueError("admissions cannot be negative and stay must be positive")
-        if not isinstance(self.name, str) or not self.name.strip():
-            raise ValueError("a scenario needs a name")
-        if self.name.strip().lower() == "baseline":
-            raise ValueError("'baseline' is the name of the unchanged case every scenario is compared with: choose another")
-        if any(not 0 <= share <= 1 for share in self.divert.values()):
-            raise ValueError("each divert share must be between 0 and 1")
-        if self.long_stay is not None:
-            if len(self.long_stay) != 3:
-                raise ValueError("long_stay must be (threshold, target, share), such as (21, 14, 0.5)")
-            threshold, target, share = self.long_stay
-            if not 1 <= target <= threshold:
-                raise ValueError("long_stay needs a target of at least 1 night and no more than the threshold")
-            if not 0 <= share <= 1:
-                raise ValueError("the long_stay share must be between 0 and 1")
-        if self.groups is not None and isinstance(self.groups, str):
-            object.__setattr__(self, "groups", (self.groups,))
-
-
-_BASELINE = Scenario("unchanged")
-object.__setattr__(_BASELINE, "name", "baseline")  # the one scenario allowed this name
 
 
 # ---- lengths of stay -------------------------------------------------------------------------
@@ -134,10 +72,25 @@ class _Pool:
     nights: np.ndarray
     weights: np.ndarray
     flags: dict[str, np.ndarray]
+    _tables: tuple | None = None
 
     @property
     def mean(self) -> float:
         return float(np.sum(self.weights * self.nights))
+
+    def pick(self, count: int, rng) -> np.ndarray:
+        """Positions of ``count`` stays drawn in proportion to their weights (Walker's alias method).
+
+        Drawing millions of weighted samples by searching a cumulative list is
+        slow. Here each draw picks a stay at random and then either keeps it or
+        swaps to that stay's "alias", with tables built once so that the
+        chances come out exactly right.
+        """
+        if self._tables is None:
+            self._tables = _alias_tables(self.weights)
+        keep, alias = self._tables
+        first = rng.integers(0, len(keep), size=count)
+        return np.where(rng.random(count) < keep[first], first, alias[first])
 
     def stretch_for(self, factor: float) -> float:
         """The multiplier for stays that makes the average whole-night stay ``factor`` times what it is."""
@@ -156,25 +109,56 @@ class _Pool:
         return (low + high) / 2
 
 
-def _sample(pool: _Pool, index: np.ndarray, scenario: Scenario, applies: bool, rng) -> np.ndarray:
-    """Nights for each resampled stay, with the scenario applied patient by patient. 0 means no night in a bed."""
+def _sample(pool: _Pool, index: np.ndarray, day: np.ndarray, changes, rng) -> np.ndarray:
+    """Nights for each resampled stay, with each change applied patient by patient. 0 means no night in a bed.
+
+    ``changes`` is a list of (change, days it holds on) that apply to this
+    stream. Changes are applied in a fixed order (how long, then long stays,
+    then who is not admitted at all) so that the order they were given in
+    cannot matter.
+    """
     stays = pool.nights[index].astype(float)
-    if not applies:
+    if not changes:
         return stays.astype(np.int64)
-    if scenario.stay != 1.0:
-        stretch = pool.stretch_for(scenario.stay)
-        overnight = stays >= 1
-        stays = np.where(overnight, np.maximum(np.ceil((stays - rng.random(len(stays))) * stretch), 1), 0.0)
-    if scenario.long_stay is not None:
-        threshold, target, share = scenario.long_stay
-        cut = (stays >= threshold) & (rng.random(len(stays)) < share)
-        stays = np.where(cut, np.minimum(stays, target), stays)
-    for column, share in scenario.divert.items():
-        stays = np.where(pool.flags[column][index] & (rng.random(len(stays)) < share), 0.0, stays)
+    factor = np.ones(len(stays))
+    for change, on in changes:
+        if change.stay != 1.0:
+            factor = np.where(on[day], factor * change.stay, factor)
+    for value in np.unique(factor):
+        if value != 1.0:
+            chosen = (factor == value) & (stays >= 1)
+            stretch = pool.stretch_for(float(value))
+            stays[chosen] = np.maximum(np.ceil((stays[chosen] - rng.random(int(chosen.sum()))) * stretch), 1)
+    for change, on in changes:
+        if change.long_stay is not None:
+            threshold, target, share = change.long_stay
+            shortened = on[day] & (stays >= threshold) & (rng.random(len(stays)) < share)
+            stays = np.where(shortened, np.minimum(stays, target), stays)
+    for change, on in changes:
+        for column, share in sorted(change.divert.items()):
+            stays = np.where(on[day] & pool.flags[column][index] & (rng.random(len(stays)) < share), 0.0, stays)
     return stays.astype(np.int64)
 
 
 # ---- admissions ------------------------------------------------------------------------------
+
+
+def _alias_tables(weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """For each item, the chance of keeping it once picked, and which item to swap to otherwise."""
+    n = len(weights)
+    scaled = np.asarray(weights, dtype=float) * n / np.sum(weights)
+    keep, alias = np.ones(n), np.arange(n)
+    if np.allclose(scaled, 1.0):
+        return keep, alias  # every stay equally likely: nothing to swap
+    small = [i for i in range(n) if scaled[i] < 1.0]
+    large = [i for i in range(n) if scaled[i] >= 1.0]
+    scaled = scaled.tolist()
+    while small and large:
+        low, high = small.pop(), large.pop()
+        keep[low], alias[low] = scaled[low], high
+        scaled[high] -= 1.0 - scaled[low]
+        (small if scaled[high] < 1.0 else large).append(high)
+    return keep, alias
 
 
 def _block_factor(persistence: float, k: int = 7) -> float:
@@ -264,43 +248,35 @@ class _Model:
 
 
 def _prepare(table, start, end, group, split, flags, period_start, period_end):
-    roles = ["start", "end"] + (["group"] if group else []) + (["split"] if split else []) + list(flags)
-    mapping = {"start": start, "end": end} | ({"group": group} if group else {}) | ({"split": split} if split else {})
-    data = resolve_columns(table, roles, mapping | {f: f for f in flags}, datetimes=["start", "end"])
-    if data.empty:
-        raise ColumnError("the table has no rows")
-    if data["start"].isna().any():
-        raise ColumnError(f"{int(data['start'].isna().sum())} rows have no {start!r}. Remove them or fill them in")
-    notes = {"ungrouped": 0, "unsplit": 0, "unflagged": {}, "columns": data.attrs.get("notes", [])}
-    for flag in flags:
-        data[flag], empty = as_flags(data[flag], flag)
-        if empty:
-            notes["unflagged"][flag] = empty
-    if (data["end"] < data["start"]).any():
-        raise ColumnError(f"{int((data['end'] < data['start']).sum())} rows end before they start")
+    read = read_intervals(
+        table, start, end, streams={"group": group, "split": split}, flags=flags,
+        period_start=period_start, period_end=period_end,
+    )
+    data = read.data.rename(columns={"split": "kind"})
+    notes = {
+        "ungrouped": read.missing_streams.get("group", 0),
+        "unsplit": read.missing_streams.get("split", 0),
+        "unflagged": read.empty_flags,
+        "columns": read.notes,
+    }
     first = data["start"].min().normalize()
     last = max(data["start"].max(), data["end"].max()).normalize() + pd.Timedelta(days=1)
-    begin = as_moment(period_start, "period_start").normalize() if period_start is not None else first
-    finish = as_moment(period_end, "period_end").normalize() if period_end is not None else last
+    begin = read.period_start.normalize() if read.period_start is not None else first
+    finish = read.period_end.normalize() if read.period_end is not None else last
     if finish <= begin:
         raise ColumnError("period_end must be after period_start")
     notes["after_end"] = int((data["start"] >= finish).sum())
     data = data[data["start"] < finish].copy()
-    if group:
-        data["group"], notes["ungrouped"] = label_groups(data["group"])
-    else:
-        data["group"] = ALL
-    if split:
-        data["kind"], notes["unsplit"] = label_groups(data["split"])
-    else:
-        data["kind"] = ALL
+    for column in ("group", "kind"):
+        if column not in data.columns:
+            data[column] = ALL
     data["day"] = data["start"].dt.normalize()
     data["finished"] = data["end"].notna() & (data["end"] < finish)
     out_day = data["end"].dt.normalize().where(data["finished"], finish)
     data["nights"] = (out_day - data["day"]).dt.days
     # the same stays in a different row order must give the same simulation for the same seed
     data = data.sort_values(["day", "nights", "finished", "group", "kind", *flags], kind="stable", ignore_index=True)
-    return data, begin, finish, notes
+    return data, begin, finish, notes, read.columns_used
 
 
 def _fit(data, begin, finish, flags) -> _Model:
@@ -342,30 +318,49 @@ def _census(run, day, stays, runs, days):
     return np.cumsum(arrived - left, axis=1)[:, :days].astype(np.int32)
 
 
-def _simulate(model: _Model, scenario: Scenario, horizon, runs, seed, start_from, level=None):
-    """Simulated midnight occupancy for each group: {group: array of shape (runs, horizon)}."""
-    warm = _WARMUP if start_from == "steady" else 0
+def _warm_up(model: _Model, scenarios, start_from: str) -> int:
+    """Nights to simulate before the period so that it starts with every long-stay patient in place.
+
+    Nobody admitted more nights ago than the longest stay can still be in a
+    bed, so simulating that many nights first is exact, not an approximation.
+    Capped at a year.
+    """
+    if start_from != "steady":
+        return 0
+    stretch = max([1.0] + [float(np.prod([max(part.stay, 1.0) for part in s.parts])) for s in scenarios])
+    longest = max(int(stream.pool.nights.max()) for stream in model.streams)
+    return int(min(_WARMUP, np.ceil(longest * stretch) + 1))
+
+
+def _simulate(model: _Model, scenario: Scenario, horizon, runs, seed, warm, level=None):
+    """Simulated midnight occupancy for each group: {group: array of shape (runs, horizon)}.
+
+    ``warm`` nights are simulated first and thrown away. With ``warm`` of 0 the
+    simulation starts from the patients in hospital when the data end.
+    """
+    from_now = warm == 0
     days = warm + horizon
     dates = pd.date_range(model.end - pd.Timedelta(days=warm), periods=days, freq="D")
+    held = [(part, part.active(dates)) for part in scenario.parts]
     paths = {}
     for k, (kind, (persistence, sd)) in enumerate(sorted(model.surges.items())):
         paths[kind] = _surge_paths(runs, days, persistence, sd, np.random.default_rng([seed, 999, k]))
     out: dict[str, np.ndarray] = {}
     for i, stream in enumerate(model.streams):
         rng = np.random.default_rng([seed, i])
-        applies = scenario.groups is None or stream.group in scenario.groups
+        changes = [(part, on) for part, on in held if part.groups is None or stream.group in part.groups]
         rate = stream.per_day * stream.weekday[dates.day_of_week] * _wave(dates, model.waves[stream.kind])
-        rate = rate * (scenario.admissions if applies else 1.0) * (1.0 if level is None else level.get(stream.kind, 1.0))
+        for part, on in changes:
+            rate = np.where(on, rate * part.admissions, rate)
+        rate = rate * (1.0 if level is None else level.get(stream.kind, 1.0))
         mean = np.broadcast_to(np.clip(rate, 0, None), (runs, days))
         if paths[stream.kind] is not None:
             mean = mean * paths[stream.kind]
         counts = rng.poisson(mean)
         run, day = np.divmod(np.repeat(np.arange(runs * days), counts.ravel()), days)
-        # pick a stay for each admission in proportion to its weight (quicker than numpy's weighted choice)
-        ladder = np.cumsum(stream.pool.weights)
-        index = np.minimum(np.searchsorted(ladder, rng.random(len(run), dtype=np.float32) * ladder[-1], side="right"), len(ladder) - 1)
-        stays = _sample(stream.pool, index, scenario, applies, rng)
-        if start_from == "current" and len(stream.in_hospital):
+        index = stream.pool.pick(len(run), rng)
+        stays = _sample(stream.pool, index, day, changes, rng)
+        if from_now and len(stream.in_hospital):
             # patients already in a bed: draw a whole stay at least as long as theirs so far, and keep what is left
             so_far = np.tile(stream.in_hospital, runs)
             order = np.argsort(stream.pool.nights, kind="stable")
@@ -376,8 +371,9 @@ def _simulate(model: _Model, scenario: Scenario, horizon, runs, seed, start_from
             pick = np.minimum(np.searchsorted(cumulative, draw, side="right") - 1, len(order) - 1)
             whole = np.where(below >= 1 - 1e-12, so_far + 1, sorted_nights[np.maximum(pick, 0)])
             left = np.maximum(whole - so_far, 0)
-            if applies and scenario.stay != 1.0:
-                left = np.where(left > 0, np.maximum(np.round(left * scenario.stay), 1), 0)
+            shorter = float(np.prod([part.stay for part, on in changes if on[0]]))  # changes already holding today
+            if shorter != 1.0:
+                left = np.where(left > 0, np.maximum(np.round(left * shorter), 1), 0)
             run = np.concatenate([run, np.repeat(np.arange(runs), len(stream.in_hospital))])
             day = np.concatenate([day, np.zeros(len(so_far), dtype=np.int64)])
             stays = np.concatenate([stays, left.astype(np.int64)])
@@ -452,7 +448,7 @@ def beds(
     start_from: str = "steady",
     cover: tuple[float, float] = (0.85, 0.95),
     scenarios: Iterable[Scenario] = (),
-    refits: int = 0,
+    refits: int = 20,
     runs: int = 300,
     seed: int = 0,
     period_start: str | pd.Timestamp | None = None,
@@ -489,8 +485,9 @@ def beds(
     refits
         How many times to refit the model to reshuffled copies of the data,
         to show how far the bed numbers could move because the data are one
-        sample of what the hospital can do. 30 is a reasonable number; 0
-        (the default) skips it.
+        sample of what the hospital can do. On by default, because that
+        usually matters more than simulation noise. More refits give a
+        steadier range; 0 skips it and is faster.
     runs
         How many futures to simulate.
     seed
@@ -523,23 +520,16 @@ def beds(
     cover = tuple(cover) if isinstance(cover, (list, tuple)) else ()
     if len(cover) != 2 or not 0 < cover[0] < cover[1] < 1:
         raise ValueError("cover must be two shares between 0 and 1, the smaller first, such as (0.85, 0.95)")
-    scenarios = list(scenarios)
-    if any(not isinstance(s, Scenario) for s in scenarios):
-        raise ValueError("scenarios must be hospitools.Scenario objects")
-    names = [s.name for s in scenarios]
-    if len(set(names)) < len(names):
-        raise ValueError(f"two scenarios share a name: {sorted({n for n in names if names.count(n) > 1})}")
-    flags = sorted({column for s in scenarios for column in s.divert})
+    scenarios = check_scenarios(scenarios, "beds", _SUPPORTS)
+    flags = sorted({column for s in scenarios for column in s.columns()})
 
-    data, begin, finish, notes = _prepare(table, start, end, group, split, flags, period_start, period_end)
+    data, begin, finish, notes, columns_used = _prepare(table, start, end, group, split, flags, period_start, period_end)
     model = _fit(data, begin, finish, flags)
     groups = sorted({s.group for s in model.streams})
-    for s in scenarios:
-        unknown = sorted(set(s.groups or ()) - set(groups))
-        if unknown:
-            raise ValueError(f"scenario {s.name!r} names groups that are not in the data: {unknown}")
+    check_scenarios(scenarios, "beds", _SUPPORTS, groups)
+    warm = _warm_up(model, scenarios, start_from)
 
-    by_group = _simulate(model, _BASELINE, horizon, runs, seed, start_from)
+    by_group = _simulate(model, BASELINE, horizon, runs, seed, warm)
     bed_table, total = _bed_table(by_group, cover)
     overall = bed_table.iloc[-1]
     # each count is labelled with the midnight it is taken at, as `occupancy` does: the first simulated
@@ -578,8 +568,8 @@ def beds(
 
     if scenarios:
         rows = []
-        for scenario in [_BASELINE, *scenarios]:
-            table_s, _ = _bed_table(_simulate(model, scenario, horizon, runs, seed, start_from), cover)
+        for scenario in [BASELINE, *scenarios]:
+            table_s, _ = _bed_table(_simulate(model, scenario, horizon, runs, seed, warm), cover)
             table_s.insert(0, "scenario", scenario.name)
             rows.append(table_s)
         compared = pd.concat(rows, ignore_index=True)
@@ -599,7 +589,9 @@ def beds(
                 lags = np.arange(1, (finish - begin).days)
                 spread = sd * np.sqrt((1 + 2 * np.sum((1 - lags / len(lags)) * persistence**lags)) / (len(lags) + 1))
                 level[kind] = float(np.exp(rng.normal(0, spread) - spread**2 / 2)) if sd > 0 else 1.0
-            refit_table, _ = _bed_table(_simulate(copy, _BASELINE, horizon, max(runs // 3, 50), seed + 1000 + b, start_from, level), cover)
+            refit_table, _ = _bed_table(
+                _simulate(copy, BASELINE, horizon, max(runs // 6, 30), seed + 1000 + b, _warm_up(copy, [], start_from), level), cover
+            )
             draws.append(refit_table.set_index("group")[["core beds", "escalation beds"]])
         stacked = pd.concat(draws, keys=range(refits), names=["copy"]).reset_index()
         ranges = stacked.groupby("group", sort=False)[["core beds", "escalation beds"]].quantile([0.025, 0.975]).unstack()
@@ -608,6 +600,7 @@ def beds(
         details["ranges"] = ranges
         whole = ranges.iloc[-1]
         headline["core beds range from refitting"] = f"{whole['core beds low']} to {whole['core beds high']}"
+        headline["escalation beds range from refitting"] = f"{whole['escalation beds low']} to {whole['escalation beds high']}"
 
     unit_days = (finish - begin).days
     assumptions = [
@@ -624,7 +617,10 @@ def beds(
         "not what a full hospital would record.",
     ]
     if start_from == "steady":
-        assumptions.append(f"The simulation runs for {_WARMUP} nights first, so the hospital starts full, long stays included.")
+        assumptions.append(
+            f"The simulation runs for {warm} nights first, so the hospital starts full, long stays included"
+            + (" (the longest stay in the data, so nobody is missed)." if warm < _WARMUP else ".")
+        )
     else:
         assumptions.append(
             f"The simulation starts from the {sum(len(s.in_hospital) for s in model.streams)} patients in hospital when "
@@ -645,10 +641,17 @@ def beds(
             + "; ".join(f"{kind + ': ' if split else ''}typically {sd:.0%} either way" for kind, sd in surging.items())
             + "), and the simulation includes that."
         )
-    if not refits:
+    if refits:
         assumptions.append(
-            "No range is given for the bed numbers. The data are one sample of what the hospital can do, "
-            "which usually matters more than simulation noise: pass refits=30 to measure it."
+            f"The ranges come from refitting the whole model {refits} times to copies of the data with nearby weeks "
+            "swapped around, and show how far the bed numbers could move because the data are one sample of what the "
+            "hospital can do. They cover the middle 95% of those refits. They do not cover the method being wrong "
+            "for this hospital: only checking against real occupancy can show that."
+        )
+    else:
+        assumptions.append(
+            "No range is given for the bed numbers, because refits=0. The data are one sample of what the hospital "
+            "can do, which usually matters more than simulation noise: leave refits on to measure it."
         )
 
     assumptions += notes["columns"]
@@ -677,7 +680,7 @@ def beds(
                     else "",
                 )
             )
-    copied = copied_rows_check(table, 2 + bool(group) + bool(split) + len(flags))
+    copied = copied_rows_check(table, columns_used)
     if copied:
         checks.append(copied)
     inside = data[data["day"] >= begin]

@@ -1,0 +1,155 @@
+"""What every tool means by a period, a step and an interval.
+
+Internal: nothing here is part of the public interface, and it may change
+before 1.0. The conventions it implements are written up in
+``dev/core-conventions.md``.
+
+The short version:
+
+- Time is local clock time with no zone.
+- A period includes its start and excludes its end. The end is the moment
+  the extract was taken: anything not finished by then is still open.
+- A count taken at a moment is labelled with that moment. A total over a step
+  is labelled with the start of the step.
+- An interval is something that starts, may end, and belongs to streams.
+  An empty end means "still open", never "unknown".
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import pandas as pd
+
+from hospitools.columns import ColumnError, _example_rows, as_flags, as_moment, label_groups, resolve_columns
+
+DAY = pd.Timedelta(days=1)
+HOUR = pd.Timedelta(hours=1)
+WEEK = pd.Timedelta(days=7)
+
+
+def to_step(freq) -> pd.Timedelta:
+    """A fixed length of time from a frequency such as ``"D"``, ``"h"`` or ``"15min"``."""
+    try:
+        step = pd.Timedelta(pd.tseries.frequencies.to_offset(freq))
+    except (ValueError, TypeError) as err:
+        raise ValueError(f"freq must be a fixed step such as 'D' (daily), 'h' (hourly) or '15min'; got {freq!r}") from err
+    if pd.isna(step):
+        raise ValueError(f"freq must be a fixed step such as 'D' (daily), 'h' (hourly) or '15min'; got {freq!r}")
+    if step <= pd.Timedelta(0):
+        raise ValueError(f"freq must be a positive step, got {freq!r}")
+    return step
+
+
+def steps(first: pd.Timestamp, end: pd.Timestamp, step: pd.Timedelta) -> pd.DatetimeIndex:
+    """The start of every whole step from ``first`` up to, but not reaching past, ``end``."""
+    count = max(int((end - first) // step), 0)
+    return pd.date_range(first, periods=count, freq=step)
+
+
+def whole_weeks(first: pd.Timestamp, end: pd.Timestamp) -> pd.DatetimeIndex:
+    """The Monday of every week that lies wholly inside the period (weeks run Monday to Sunday)."""
+    monday = first.normalize() + pd.Timedelta(days=(-first.day_of_week) % 7)
+    return steps(monday, end, WEEK)
+
+
+def moments(first: pd.Timestamp, last: pd.Timestamp, step: pd.Timedelta) -> pd.DatetimeIndex:
+    """Every moment on the ``step`` grid from ``first`` to ``last``, both included: the times a count is taken at."""
+    return pd.date_range(first.ceil(step), last.floor(step), freq=step)
+
+
+def monday_of(times: pd.Series) -> pd.Series:
+    """The Monday that starts the week each time falls in."""
+    days = times.dt.normalize()
+    return days - pd.to_timedelta(days.dt.day_of_week, unit="D")
+
+
+@dataclass
+class Intervals:
+    """A table of things that start and may end, read once and checked, for any tool to use.
+
+    ``data`` has a ``start`` column, an ``end`` column when the table has one
+    (empty where the interval is still open), one text column per stream, one
+    true/false column per flag, and any value columns asked for.
+    """
+
+    data: pd.DataFrame
+    period_start: pd.Timestamp | None
+    period_end: pd.Timestamp | None
+    sources: dict[str, str]  # role -> the caller's column name
+    notes: list[str] = field(default_factory=list)  # things done to the data that the reader should be told
+    missing_streams: dict[str, int] = field(default_factory=dict)  # stream role -> rows with no value
+    empty_flags: dict[str, int] = field(default_factory=dict)  # flag column -> rows with no value
+    undated: int = 0  # rows left out because they had no start
+    columns_used: int = 0
+
+    @property
+    def has_end(self) -> bool:
+        return "end" in self.data.columns
+
+
+def read_intervals(
+    table,
+    start: str,
+    end: str | None = None,
+    streams: dict[str, str | None] | None = None,
+    flags=(),
+    values: dict[str, str | None] | None = None,
+    period_start=None,
+    period_end=None,
+    drop_undated: bool = False,
+) -> Intervals:
+    """Read a caller's table as intervals, applying every shared rule in one place.
+
+    Parameters
+    ----------
+    start, end
+        The caller's column names. ``end`` may be left out for events that
+        only have a time.
+    streams
+        ``{role: column}`` for columns that split the rows into groups.
+        A role whose column is None is skipped.
+    flags
+        Yes/no columns.
+    values
+        ``{role: column}`` for other columns to carry along unchanged.
+    drop_undated
+        Leave out rows with no start and count them, instead of refusing them.
+    """
+    streams = {role: column for role, column in (streams or {}).items() if column}
+    values = {role: column for role, column in (values or {}).items() if column}
+    flags = list(flags)
+    roles = ["start"] + (["end"] if end else []) + list(streams) + flags + list(values)
+    mapping = {"start": start} | ({"end": end} if end else {}) | streams | {f: f for f in flags} | values
+    data = resolve_columns(table, roles, mapping, datetimes=["start", "end"] if end else ["start"])
+    notes = list(data.attrs.get("notes", []))
+    if data.empty:
+        raise ColumnError("the table has no rows")
+
+    undated = 0
+    no_start = data["start"].isna()
+    if no_start.any():
+        if not drop_undated:
+            raise ColumnError(f"{start!r} is missing at rows {_example_rows(no_start)}. Remove those rows or fill them in")
+        undated = int(no_start.sum())
+        data = data[~no_start]
+        if data.empty:
+            raise ColumnError(f"no row has a value in {start!r}")
+    if end:
+        backwards = data["end"] < data["start"]
+        if backwards.any():
+            raise ColumnError(f"{end!r} is before {start!r} at rows {_example_rows(backwards)}")
+
+    missing_streams, empty_flags = {}, {}
+    for role in streams:
+        data[role], missing_streams[role] = label_groups(data[role])
+    for flag in flags:
+        data[flag], empty = as_flags(data[flag], flag)
+        if empty:
+            empty_flags[flag] = empty
+
+    begin = as_moment(period_start, "period_start") if period_start is not None else None
+    finish = as_moment(period_end, "period_end") if period_end is not None else None
+    if begin is not None and finish is not None and finish <= begin:
+        raise ColumnError("period_end must be after period_start")
+    return Intervals(data, begin, finish, mapping, notes, missing_streams, empty_flags, undated, len(set(mapping.values())))

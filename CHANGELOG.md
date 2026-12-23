@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.2.0 (not yet released)
+
+Shared foundations: no new questions answered, but the ground the next tools
+will stand on, and bed numbers that come with a range by default.
+
+### Added
+
+- **Excel export.** `result.to_excel("file.xlsx")` on any result saves the
+  headline, the full table, the assumptions, the checks and every detail
+  table, each on its own sheet. Needs `pip install "hospitools[excel]"`.
+- **Scenarios with dates.** `Scenario(..., starts="2027-10-01", ends=...)`
+  applies a change only to patients admitted between those dates.
+- **Combined scenarios.** `Scenario.combine("name", a, b)` runs several changes
+  together, each keeping its own groups and dates. The order they are given in
+  does not change the result.
+
+### Changed
+
+- **`beds` reports a range by default** (`refits=20`). Bed numbers now come
+  with how far they could move because the data are one sample of what the
+  hospital can do. `refits=0` gives the old behaviour.
+- **`beds` is faster:** about 1.5 seconds without refits for a full-size
+  hospital (was about 3), and about 7 with the default 20 refits (30 refits
+  used to take a minute). Two changes did it. Stays are drawn with the alias
+  method instead of a search. And the simulation warms up for as many nights
+  as the longest stay instead of always 365, which is exact, since nobody
+  admitted longer ago than the longest stay can still be in a bed.
+- Because of both, **bed numbers for a given seed differ slightly from
+  0.1.3**. The difference is simulation noise, not a change of method.
+- `Scenario` now lives in `hospitools.scenarios` (still imported as
+  `ht.Scenario`), ready for other simulators to accept the same object. A
+  simulator refuses by name a kind of change it cannot make.
+- Some error messages name your column where they used to describe the
+  problem in general terms: `'discharged' is before 'admitted' at rows [...]`.
+
+### Internal
+
+- One shared reading of tables (`_core.read_intervals`) and one definition of
+  periods and steps, used by `occupancy`, `forecast` and `beds`. The
+  conventions are in `dev/core-conventions.md`. None of it is public yet.
+
 ## 0.1.3
 
 A hardening pass: every tool was run against about 170 deliberately awkward

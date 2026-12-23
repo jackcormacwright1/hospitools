@@ -5,15 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from hospitools.columns import (
-    MISSING_GROUP,
-    ColumnError,
-    as_moment,
-    check_interval,
-    copied_rows_check,
-    label_groups,
-    resolve_columns,
-)
+from hospitools._core import moments, read_intervals, to_step
+from hospitools.columns import MISSING_GROUP, ColumnError, copied_rows_check
 from hospitools.charts import Chart, Layer
 from hospitools.results import Check, Result
 
@@ -77,22 +70,10 @@ def occupancy(
     >>> daily = result.to_frame()
     >>> all_passed = result.ok
     """
-    try:
-        step = pd.Timedelta(pd.tseries.frequencies.to_offset(freq))
-    except (ValueError, TypeError) as err:
-        raise ValueError(f"freq must be a fixed step such as 'D' (daily), 'h' (hourly) or '15min'; got {freq!r}") from err
-    if step <= pd.Timedelta(0):
-        raise ValueError(f"freq must be a positive step, got {freq!r}")
-    roles = ["start", "end"] + (["group"] if group else [])
-    mapping = {"start": start, "end": end} | ({"group": group} if group else {})
-    data = resolve_columns(table, roles, mapping, datetimes=["start", "end"])
-    notes = data.attrs.get("notes", [])
-    if data.empty:
-        raise ColumnError("the table has no rows")
-    check_interval(data, "start", "end")
-    ungrouped = 0
-    if group:
-        data["group"], ungrouped = label_groups(data["group"])
+    step = to_step(freq)
+    read = read_intervals(table, start, end, streams={"group": group}, period_start=period_start)
+    data, notes = read.data, read.notes
+    ungrouped = read.missing_streams.get("group", 0)
 
     open_stays = int(data["end"].isna().sum())
     last = max(data["start"].max(), data["end"].max()) if data["end"].notna().any() else data["start"].max()
@@ -100,11 +81,11 @@ def occupancy(
         first = data["start"].min()
         in_progress_at_start = 0
     else:
-        first = as_moment(period_start, "period_start")
+        first = read.period_start
         if first > last:
             raise ColumnError(f"period_start {first} is after the last time in the data ({last})")
         in_progress_at_start = int(((data["start"] < first) & ~(data["end"] < first)).sum())
-    times = pd.date_range(first.ceil(freq), last.floor(freq), freq=freq)
+    times = moments(first, last, step)  # each count is labelled with the moment it is taken at
     if len(times) == 0:
         raise ColumnError(f"the data covers less than one step of freq={freq!r}")
     time_values = times.to_numpy()
@@ -200,7 +181,7 @@ def occupancy(
             f"{len(settled)} counts used for the headline figures",
         )
     )
-    copied = copied_rows_check(table, len(roles))
+    copied = copied_rows_check(table, read.columns_used)
     if copied:
         checks.append(copied)
     return Result("occupancy", headline, out, assumptions, checks, _plotter=_plot)

@@ -22,11 +22,12 @@ Each item says what is wrong or missing, why it matters, and what to do.
 
 | Item | Why it matters | What to do |
 |---|---|---|
-| Refits are still slow | 30 refits take about 30 seconds at full hospital size; the simulation itself is the cost | Simulate refits with fewer runs and a shorter warm-up, or in parallel |
 | Midnight census only | Daytime peak is what breaks a ward | Simulate admission and discharge hours from the data and report the peak hour as well |
 | Seasonality is one smooth wave | Elective activity follows months and holidays, not a wave | Monthly factors for a split marked elective; no elective admissions on bank holidays |
 | Unlimited beds | A full hospital queues patients; demand is not what is recorded | Optional `capacity=`: admissions wait or are diverted when full, and the result reports waits |
-| Multi-year projection | The original model had it | `years_ahead`, `growth`, `stay_improvement` on a Scenario |
+| Multi-year projection | The original model had it | Now expressible as dated scenarios (`starts=`); add a helper that builds a year-by-year growth scenario and reports each year |
+| A range for scenario savings | Ranges are given for the baseline only | Refit each scenario on the same copies and report the range of beds saved |
+| Changes to patients already in hospital | A dated change only affects patients admitted from that date | Apply duration changes to the remaining stay of patients in a bed on the start date |
 | Scenarios from the original model | Discharge-ready days and virtual wards are common questions | Add `ready_days=` (a column of days waiting after ready) and `early_discharge=(flag, days, share)` |
 | Discharge targets | Turns a stay reduction into a number per week | Port `discharge_targets` as a details table |
 | Patients move between wards | A stay is treated as being in one group | Accept ward-stay rows (one per ward episode) as well as spells |
@@ -57,7 +58,6 @@ Each item says what is wrong or missing, why it matters, and what to do.
 | One standard chart per tool | Some results have two obvious views | `result.plot(kind=...)`, with `result.charts` listing what is available |
 | Number formats | Thousands separators and percentages in hover text and axes | A format on each chart layer |
 | Fonts and logo | Brand schemes are more than colours | `set_style(font=...)`; no logo support, leave that to the user's template |
-| Export | Results end up in Excel | `result.to_excel(path)`: one sheet per table plus assumptions and checks |
 | Dark mode | plotly users ask for it | `set_style(theme="dark")` with colours chosen for a dark surface |
 
 ## inputs
