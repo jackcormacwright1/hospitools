@@ -1,0 +1,33 @@
+# Principles
+
+## Every tool
+
+1. **Answers one question an analyst is asked.** The docstring opens with it.
+2. **Takes any table.** Columns are asked for by role, with defaults, through `resolve_columns`. No required schema.
+3. **Returns a `Result`.** Headline numbers, a tidy table, assumptions in plain words, checks that pass or fail, extra tables in `details`, and a chart.
+4. **States its assumptions.** Anything a reader would want to argue with is in `assumptions`, written for someone who is not a statistician.
+5. **Checks its inputs and its own output.** A check that fails says what to do about it.
+6. **Is tested by recovering the truth.** The synthetic hospital is built from known numbers; a tool passes when it gets them back.
+7. **Reports honestly.** Whole beds, not 3.95 of one. Ranges that reflect what the data cannot tell us, not only simulation noise. No claim of a difference that is inside the noise.
+8. **Stays light.** numpy and pandas in the base install. Anything heavier is an optional extra with a clear message when it is missing.
+
+## Words
+
+- Plain names for arguments: `start_from`, `under_cost`, `how`. No abbreviations a new analyst would have to look up.
+- Headline keys are sentences a manager could read: "core beds (enough on 85% of nights)".
+- British spelling in the interface (`colours`).
+
+## Boundaries
+
+- No real patient data anywhere in the repository, the tests or the examples.
+- No trust's code, table names, configuration or branding.
+- No "NHS" in names or presets. Colours are set by the user.
+
+## Working routine
+
+1. Write the tool up in new-tools.md: question, inputs, method, test.
+2. Extend the synthetic hospital if the test needs new truth.
+3. Branch, build, test with warnings as errors.
+4. README section with an example that runs.
+5. Pull request; CI must pass on the oldest and newest supported Python.
+6. Update the changelog and remove the item from these plans.
