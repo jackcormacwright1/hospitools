@@ -1,3 +1,4 @@
+
 name: tests
 
 on:
@@ -9,12 +10,22 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.10", "3.13"]
+        pandas: ["latest"]
+        include:
+          # older libraries behave differently (a pyarrow date was not a date before pandas 3), so test them too
+          - python-version: "3.11"
+            pandas: "2.0.3"
+          - python-version: "3.11"
+            pandas: "2.2.3"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install -e ".[dev]"
+      - if: matrix.pandas != 'latest'
+        run: python -m pip install "pandas==${{ matrix.pandas }}" "numpy<2" "pyarrow==14.0.2"
       - run: python -m pytest

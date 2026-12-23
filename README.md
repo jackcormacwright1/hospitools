@@ -193,6 +193,12 @@ table. An extract selected on admission date leaves them out, which makes early
 counts too low; the result tells you when that has happened and what to select
 instead.
 
+Dates can be real dates, or text that leaves nothing to guess: `2026-04-03`,
+`3 Apr 2026`, or `03/04/2026` when some other row in the column shows which
+number is the day. If nothing does, the tool stops and tells you the one line
+that converts it, instead of deciding for you whether that was 3 April or
+4 March.
+
 Problems are reported early and by name: a missing column, a value that is not a
 date, or a discharge before its admission raises a `ColumnError` saying which
 column and which rows.

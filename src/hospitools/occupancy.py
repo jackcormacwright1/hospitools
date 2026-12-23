@@ -5,7 +5,15 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from hospitools.columns import MISSING_GROUP, ColumnError, check_interval, label_groups, resolve_columns
+from hospitools.columns import (
+    MISSING_GROUP,
+    ColumnError,
+    as_moment,
+    check_interval,
+    copied_rows_check,
+    label_groups,
+    resolve_columns,
+)
 from hospitools.charts import Chart, Layer
 from hospitools.results import Check, Result
 
@@ -69,9 +77,16 @@ def occupancy(
     >>> daily = result.to_frame()
     >>> all_passed = result.ok
     """
+    try:
+        step = pd.Timedelta(pd.tseries.frequencies.to_offset(freq))
+    except (ValueError, TypeError) as err:
+        raise ValueError(f"freq must be a fixed step such as 'D' (daily), 'h' (hourly) or '15min'; got {freq!r}") from err
+    if step <= pd.Timedelta(0):
+        raise ValueError(f"freq must be a positive step, got {freq!r}")
     roles = ["start", "end"] + (["group"] if group else [])
     mapping = {"start": start, "end": end} | ({"group": group} if group else {})
     data = resolve_columns(table, roles, mapping, datetimes=["start", "end"])
+    notes = data.attrs.get("notes", [])
     if data.empty:
         raise ColumnError("the table has no rows")
     check_interval(data, "start", "end")
@@ -85,7 +100,7 @@ def occupancy(
         first = data["start"].min()
         in_progress_at_start = 0
     else:
-        first = pd.Timestamp(period_start)
+        first = as_moment(period_start, "period_start")
         if first > last:
             raise ColumnError(f"period_start {first} is after the last time in the data ({last})")
         in_progress_at_start = int(((data["start"] < first) & ~(data["end"] < first)).sum())
@@ -112,6 +127,7 @@ def occupancy(
     assumptions = [
         "A stay occupies a bed from its start until its end; the bed is free from the end time onwards.",
         f"{open_stays} stays have no end and are counted as still in hospital to the end of the data.",
+        *notes,
     ]
     checks = [Check("no stay ends before it starts", True)]
     if group:
@@ -184,4 +200,7 @@ def occupancy(
             f"{len(settled)} counts used for the headline figures",
         )
     )
+    copied = copied_rows_check(table, len(roles))
+    if copied:
+        checks.append(copied)
     return Result("occupancy", headline, out, assumptions, checks, _plotter=_plot)

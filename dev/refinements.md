@@ -60,6 +60,15 @@ Each item says what is wrong or missing, why it matters, and what to do.
 | Export | Results end up in Excel | `result.to_excel(path)`: one sheet per table plus assumptions and checks |
 | Dark mode | plotly users ask for it | `set_style(theme="dark")` with colours chosen for a dark surface |
 
+## inputs
+
+| Item | Why it matters | What to do |
+|---|---|---|
+| Clocks changing | An hourly series has a 23-hour and a 25-hour day each year, which the tools ignore | Decide a convention (core-conventions.md) and apply it in hourly `forecast` and `occupancy` |
+| A level added up by mistake | `forecast(value=...)` adds values up by default; beds occupied should be averaged | Flag a value column whose daily totals jump with the number of rows per day |
+| Outliers | One impossible value (a spike of a million) passes every check | A check for values many times the usual range, in `forecast` and `compare` |
+| Duplicates in date-only tables | Exact copies are only flagged when the table has other columns | Nothing reliable can be done; say so in the documentation |
+
 ## package
 
 - Type hints checked with a type checker in CI

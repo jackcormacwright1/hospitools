@@ -21,7 +21,7 @@ import pandas as pd
 
 from hospitools.calendars import holiday_groups
 from hospitools.charts import Chart, Layer
-from hospitools.columns import ColumnError, resolve_columns
+from hospitools.columns import ColumnError, as_moment, copied_rows_check, finite_numbers, resolve_columns, whole_number
 from hospitools.results import Check, Result
 
 _SEASON = {"h": 168, "D": 7, "W": 1}  # how many steps before the weekly pattern repeats
@@ -54,9 +54,9 @@ def _to_series(table, when, value, how, freq, period_start, period_end):
     grain = "h" if freq == "h" else "D"  # the span is measured in hours or in days
     has_times = bool((stamp != stamp.dt.floor(grain)).any())
 
-    start = pd.Timestamp(period_start).floor(grain) if period_start is not None else stamp.min().floor(grain)
+    start = as_moment(period_start, "period_start").floor(grain) if period_start is not None else stamp.min().floor(grain)
     if period_end is not None:
-        end = pd.Timestamp(period_end).floor(grain)
+        end = as_moment(period_end, "period_end").floor(grain)
     elif freq == "h" and has_times:
         end = stamp.max().floor("h")  # the hour the extract was taken in is unfinished: leave it out
     else:
@@ -73,10 +73,14 @@ def _to_series(table, when, value, how, freq, period_start, period_end):
         index = pd.date_range(start, end - _STEP[freq], freq=_STEP[freq])
 
     keep = (stamp >= start) & (stamp < end)
+    outside = int((~(keep & bucket.isin(index))).sum())
     if value:
-        amounts = pd.to_numeric(data["value"], errors="coerce")
+        amounts = finite_numbers(data["value"], value)
         if amounts.isna().any():
-            raise ColumnError(f"column {value!r} has values that are not numbers")
+            raise ColumnError(
+                f"column {value!r} is empty in {int(amounts.isna().sum())} rows that have a date. "
+                "Remove those rows, or fill them in, so that it is clear what they mean"
+            )
     else:
         amounts = pd.Series(1.0, index=data.index)
     grouped = amounts[keep].groupby(bucket[keep])
@@ -95,6 +99,10 @@ def _to_series(table, when, value, how, freq, period_start, period_end):
         "empty": int(empty.sum()),
         "longest_gap": int(runs.max()) if len(runs) else 0,
         "last_day_ends_early": None,
+        "notes": data.attrs.get("notes", []),
+        "outside": outside,
+        "all_midnight": bool((stamp == stamp.dt.normalize()).all()),
+        "most_rows": int(grouped.size().max()) if len(grouped) else 0,
     }
     if freq == "D" and period_end is None and has_times and len(series) > 14:
         # if the extract was taken part-way through its last day, that day will look quiet
@@ -128,7 +136,10 @@ def _resolve_holidays(holidays, first, last):
         return holiday_groups(first.year, last.year)
     if not isinstance(holidays, Mapping):
         holidays = {"holiday": holidays}
-    groups = {str(name): pd.DatetimeIndex(pd.to_datetime(list(days))).normalize() for name, days in holidays.items()}
+    try:
+        groups = {str(name): pd.DatetimeIndex(pd.to_datetime(list(days))).normalize() for name, days in holidays.items()}
+    except (ValueError, TypeError) as err:
+        raise ValueError(f"holidays must be dates, such as ['2026-12-25']: {err}") from err
     return {name: days for name, days in groups.items() if len(days)}
 
 
@@ -503,9 +514,7 @@ def forecast(
     """
     if freq not in _SEASON:
         raise ValueError("freq must be 'h' (hourly), 'D' (daily) or 'W' (weekly)")
-    horizon = _HORIZON[freq] if horizon is None else horizon
-    if horizon < 1:
-        raise ValueError("horizon must be at least 1")
+    horizon = _HORIZON[freq] if horizon is None else whole_number(horizon, "horizon", minimum=1)
     if not 0 < level < 1:
         raise ValueError("level must be between 0 and 1")
     if under_cost <= 0:
@@ -665,13 +674,20 @@ def forecast(
         assumptions.append("Less than a year of history, so no annual cycle could be estimated.")
     elif span < 730:
         assumptions.append("Less than two years of history: an annual cycle is estimated from a single year, and no trend.")
+    assumptions += info["notes"]
+    if info["outside"]:
+        assumptions.append(
+            f"{info['outside']} rows were left out: they fall outside the period"
+            + (", or in a week that is not complete." if freq == "W" else ".")
+        )
     if info["undated"]:
         assumptions.append(f"{info['undated']} rows had no date and were left out.")
     if never_negative:
         assumptions.append("The history is never negative, so forecasts and intervals are held at zero or above.")
 
     gap = info["longest_gap"]
-    gap_matters = gap > _LONG_GAP[freq] and (not is_flow or y.mean() > 5)
+    mostly_empty = gap > max(_LONG_GAP[freq], len(y) // 4)  # a quarter of the history with nothing in it, in one stretch
+    gap_matters = (gap > _LONG_GAP[freq] and (not is_flow or y.mean() > 5)) or mostly_empty
     checks = [
         Check(
             "enough history to test the methods",
@@ -684,9 +700,31 @@ def forecast(
             "no long gaps in the data",
             not gap_matters,
             f"longest run of empty {unit}s: {gap}"
-            + (" (looks like missing data" + (", which the methods will treat as real zeros)" if is_flow else ")") if gap_matters else ""),
+            + (" (looks like missing data" + (", which the methods will treat as real zeros)" if is_flow else ")") if gap_matters else "")
+            + (". Much of the period is empty: set period_start to where the data really begin" if mostly_empty else ""),
         ),
     ]
+    if how == "count" and info["most_rows"] <= 1:
+        checks.append(
+            Check(
+                "rows are events to be counted",
+                False,
+                f"no {unit} has more than one row, so counting rows gives a series of ones and noughts. If each row "
+                f"already holds a {unit}'s total, pass the column that holds it as value=",
+            )
+        )
+    if freq == "h" and info["all_midnight"]:
+        checks.append(
+            Check(
+                "the times have a time of day",
+                False,
+                "every time is exactly midnight, so the data look daily. An hourly forecast of them puts everything "
+                "in one hour of each day: use freq='D'",
+            )
+        )
+    copied = copied_rows_check(table, 1 + bool(value))
+    if copied and how != "count":  # for events, identical rows are ordinary: two arrivals in the same minute
+        checks.append(copied)
     if freq == "D" and period_end is None and info["last_day_ends_early"] is not None:
         last, usual = info["last_day_ends_early"]
         checks.append(

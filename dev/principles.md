@@ -9,7 +9,9 @@
 5. **Checks its inputs and its own output.** A check that fails says what to do about it.
 6. **Is tested by recovering the truth.** The synthetic hospital is built from known numbers; a tool passes when it gets them back.
 7. **Reports honestly.** Whole beds, not 3.95 of one. Ranges that reflect what the data cannot tell us, not only simulation noise. No claim of a difference that is inside the noise.
-8. **Stays light.** numpy and pandas in the base install. Anything heavier is an optional extra with a clear message when it is missing.
+8. **Never gives a silent wrong answer.** For any input a tool does one of three things: gives the right answer, fails a named check, or refuses with an error that names the problem. It never guesses (a date format, what "N" means, which rows to drop) without saying so. Every awkward input found is kept as a test in `tests/test_awkward_tables.py`.
+9. **Gives the same answer for the same data.** Row order, index labels and how dates or categories are stored must not change a result.
+10. **Stays light.** numpy and pandas in the base install. Anything heavier is an optional extra with a clear message when it is missing.
 
 ## Words
 

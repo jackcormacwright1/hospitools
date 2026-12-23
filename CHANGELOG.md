@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.1.3 (not yet released)
+
+A hardening pass: every tool was run against about 170 deliberately awkward
+tables, and each case is now a test. The rule applied throughout is that a
+tool gives the right answer, fails a named check, or refuses by name. It never
+guesses quietly.
+
+### Dates
+
+- **Day and month are never guessed.** Text such as `03/04/2026` was read
+  month-first or day-first depending on what the first row happened to look
+  like. It is now read only when the column itself settles the order (some
+  value has a number above 12 in one position), and refused otherwise with
+  the one line needed to convert it.
+- **Numbers are not dates.** A column of numbers used as a date was read as
+  nanoseconds since 1970. It is refused, with the conversion for Excel day
+  numbers.
+- **Time zones.** Dates carrying a zone crashed `beds`. They are now read as
+  the clock time in their zone, and the result says so. One column with a zone
+  and one without is refused. `period_start` and `period_end` may carry a zone.
+- A blank date cell is an empty date, so a blank discharge is an open stay.
+- Dates held in pyarrow form are read on every supported version of pandas
+  (before pandas 3 they were not recognised as dates).
+
+### Arguments
+
+- Whole-number arguments (`horizon`, `runs`, `refits`, `seed`, `resamples`,
+  `days`) accept `30.0`, and refuse `30.5`, `None` and negatives by name
+  instead of failing inside numpy.
+- `Scenario` checks its own contents: `long_stay` must be three sensible
+  values, a name is required, `baseline` is reserved, and two scenarios may
+  not share a name.
+- `occupancy` refuses a `freq` that is not a fixed step. `compare` refuses
+  adjusting for the outcome or the group, and accepts `reference="3"` for a
+  group numbered 3. Unreadable `period_start`, `period_end` and `holidays`
+  are refused by name.
+- Infinite values are refused in `forecast` and `compare`. `forecast` refuses
+  a value column of dates.
+
+### New checks
+
+- **An extract duplicated by a join:** rows identical in every column are
+  flagged in `occupancy`, `beds` and `compare`.
+- **A table of totals counted as events:** if no day has more than one row,
+  `forecast` says to pass `value=`.
+- **Daily data forecast by the hour**, and **a period that is mostly empty**,
+  are flagged in `forecast`.
+- `beds` and `forecast` say how many rows fell outside the period.
+
+### Reproducibility
+
+- `beds` and `compare` gave slightly different numbers when the same rows
+  were in a different order. They no longer do. As a result, bed numbers for a
+  given seed can differ a little from 0.1.2; the difference is simulation
+  noise, not a change of method.
+
+### Housekeeping
+
+- `length_of_stay` reads dates held as text.
+- The example notebook is run as a test.
+- The tests now also run against pandas 2.0 and 2.2, not only the newest.
+
 ## 0.1.2
 
 - **`compare`: numbers stored as text work again.** A column such as

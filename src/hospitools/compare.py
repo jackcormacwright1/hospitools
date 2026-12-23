@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 from hospitools.charts import Chart, Layer
-from hospitools.columns import ColumnError, as_flags, resolve_columns
+from hospitools.columns import ColumnError, as_flags, copied_rows_check, finite_numbers, resolve_columns, whole_number
 from hospitools.results import Check, Result
 
 _MIN_ROWS = 30
@@ -151,9 +151,13 @@ def compare(
     """
     if not 0 < level < 1:
         raise ValueError("level must be between 0 and 1")
-    if resamples < 100:
-        raise ValueError("resamples must be at least 100")
+    resamples = whole_number(resamples, "resamples", minimum=100)
+    seed = whole_number(seed, "seed", minimum=0)
     adjust = [adjust] if isinstance(adjust, str) else list(adjust or [])
+    if outcome in adjust or group in adjust:
+        raise ValueError("adjust cannot include the outcome or the group column: adjusting for either removes the thing being compared")
+    if outcome == group:
+        raise ValueError("outcome and group are the same column")
     data = resolve_columns(table, ["outcome", "group", *adjust], {"outcome": outcome, "group": group} | {a: a for a in adjust})
     before = len(data)
     if not pd.api.types.is_numeric_dtype(data["outcome"]) and not pd.api.types.is_bool_dtype(data["outcome"]):
@@ -175,7 +179,7 @@ def compare(
     elif pd.api.types.is_numeric_dtype(values):
         # numbers are a share only when they are 0s and 1s; two other values (1 and 2 nights) are still amounts
         is_share = bool(values.isin([0, 1]).all())
-        positive, y = (1 if is_share else None), values.to_numpy(dtype=float)
+        positive, y = (1 if is_share else None), finite_numbers(values, outcome).to_numpy(dtype=float)
     else:
         is_share = True
         try:
@@ -193,13 +197,19 @@ def compare(
     if reference is None:
         reference = names[0]
     elif reference not in names:
-        raise ValueError(f"reference {reference!r} is not one of the groups: {names}")
+        same_text = [name for name in names if str(name) == str(reference)]  # "3" for a group numbered 3
+        if not same_text:
+            raise ValueError(f"reference {reference!r} is not one of the groups: {[str(n) for n in names]}")
+        reference = same_text[0]
     others = [name for name in names if name != reference]
 
     rng = np.random.default_rng(seed)
     resamples_used = int(max(200, min(resamples, _MAX_DRAWS // max(len(y), 1))))
     z = NormalDist().inv_cdf(1 - (1 - level) / 2)
     strata = _strata(data, adjust).to_numpy() if adjust else None
+    # the same rows in a different order must give the same ranges for the same seed
+    order = np.lexsort((strata, y)) if adjust else np.argsort(y, kind="stable")
+    y, groups, strata = y[order], groups[order], (strata[order] if adjust else None)
     b = y[groups == reference]
     rows, matched_shares = [], []
     for name in others:
@@ -300,4 +310,7 @@ def compare(
                 f"{worst:.0%} of rows are in a stratum that both groups share" + ("; the groups overlap too little for adjustment to be trusted" if worst < 0.8 else ""),
             )
         )
+    copied = copied_rows_check(table, 2 + len(adjust))
+    if copied:
+        checks.append(copied)
     return Result("compare", headline, out, assumptions, checks, details={"groups": summary}, _plotter=_plot)
