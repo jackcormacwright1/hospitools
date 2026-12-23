@@ -21,7 +21,8 @@ import pandas as pd
 
 from hospitools.calendars import holiday_groups
 from hospitools.charts import Chart, Layer
-from hospitools.columns import ColumnError, as_moment, copied_rows_check, finite_numbers, resolve_columns, whole_number
+from hospitools._core import monday_of, read_intervals, steps, whole_weeks
+from hospitools.columns import ColumnError, copied_rows_check, finite_numbers, whole_number
 from hospitools.results import Check, Result
 
 _SEASON = {"h": 168, "D": 7, "W": 1}  # how many steps before the weekly pattern repeats
@@ -43,20 +44,18 @@ _CLEAR_MARGIN = 0.03  # a more complicated method has to beat a simpler one by t
 
 
 def _to_series(table, when, value, how, freq, period_start, period_end):
-    roles = ["when"] + (["value"] if value else [])
-    mapping = {"when": when} | ({"value": value} if value else {})
-    data = resolve_columns(table, roles, mapping, datetimes=["when"])
-    undated = int(data["when"].isna().sum())
-    data = data.dropna(subset=["when"]).sort_values("when", kind="stable")
-    if data.empty:
-        raise ColumnError("the table has no rows with a date")
-    stamp = data["when"]
+    read = read_intervals(
+        table, when, values={"value": value}, period_start=period_start, period_end=period_end, drop_undated=True
+    )
+    undated = read.undated
+    data = read.data.sort_values("start", kind="stable")
+    stamp = data["start"]
     grain = "h" if freq == "h" else "D"  # the span is measured in hours or in days
     has_times = bool((stamp != stamp.dt.floor(grain)).any())
 
-    start = as_moment(period_start, "period_start").floor(grain) if period_start is not None else stamp.min().floor(grain)
-    if period_end is not None:
-        end = as_moment(period_end, "period_end").floor(grain)
+    start = read.period_start.floor(grain) if read.period_start is not None else stamp.min().floor(grain)
+    if read.period_end is not None:
+        end = read.period_end.floor(grain)
     elif freq == "h" and has_times:
         end = stamp.max().floor("h")  # the hour the extract was taken in is unfinished: leave it out
     else:
@@ -65,12 +64,12 @@ def _to_series(table, when, value, how, freq, period_start, period_end):
         raise ColumnError("period_end must be after period_start")
 
     bucket = stamp.dt.floor(grain)
+    # each total is labelled with the start of its step; weeks are whole, Monday to Sunday
     if freq == "W":
-        bucket = bucket - pd.to_timedelta(bucket.dt.day_of_week, unit="D")
-        first = start + pd.Timedelta(days=(-start.day_of_week) % 7)  # whole weeks only, Monday to Sunday
-        index = pd.date_range(first, periods=max((end - first).days // 7, 0), freq="7D")
+        bucket = monday_of(stamp)
+        index = whole_weeks(start, end)
     else:
-        index = pd.date_range(start, end - _STEP[freq], freq=_STEP[freq])
+        index = steps(start, end, _STEP[freq])
 
     keep = (stamp >= start) & (stamp < end)
     outside = int((~(keep & bucket.isin(index))).sum())
@@ -99,8 +98,9 @@ def _to_series(table, when, value, how, freq, period_start, period_end):
         "empty": int(empty.sum()),
         "longest_gap": int(runs.max()) if len(runs) else 0,
         "last_day_ends_early": None,
-        "notes": data.attrs.get("notes", []),
+        "notes": read.notes,
         "outside": outside,
+        "columns_used": read.columns_used,
         "all_midnight": bool((stamp == stamp.dt.normalize()).all()),
         "most_rows": int(grouped.size().max()) if len(grouped) else 0,
     }
@@ -722,7 +722,7 @@ def forecast(
                 "in one hour of each day: use freq='D'",
             )
         )
-    copied = copied_rows_check(table, 1 + bool(value))
+    copied = copied_rows_check(table, info["columns_used"])
     if copied and how != "count":  # for events, identical rows are ordinary: two arrivals in the same minute
         checks.append(copied)
     if freq == "D" and period_end is None and info["last_day_ends_early"] is not None:

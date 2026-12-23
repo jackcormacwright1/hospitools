@@ -114,6 +114,82 @@ class Result:
         chart.ylabel = chart.ylabel if ylabel is None else ylabel
         return draw(chart, backend=backend, colours=colours, ax=ax)
 
+    def to_excel(self, path) -> str:
+        """Save the whole result as an Excel workbook, replacing any file already at ``path``.
+
+        The workbook has a sheet for each part of the result, so the numbers
+        never travel without what they rest on:
+
+        - **Summary**: the headline figures and how many checks passed.
+        - **Results**: the full table, as ``.to_frame()``.
+        - **Assumptions**: what the tool assumed, one per row.
+        - **Checks**: what was checked, whether it passed, and what to do if not.
+        - one sheet for each table in ``.details``.
+
+        Needs openpyxl: ``pip install "hospitools[excel]"``. Returns the path.
+
+        Examples
+        --------
+        >>> import hospitools as ht, tempfile, os
+        >>> hospital = ht.synthetic.make_hospital(seed=1, days=60, scale=0.3)
+        >>> result = ht.occupancy(hospital.spells, period_start=hospital.start)
+        >>> path = result.to_excel(os.path.join(tempfile.mkdtemp(), "occupancy.xlsx"))  # doctest: +SKIP
+        """
+        try:
+            import openpyxl  # noqa: F401
+            from openpyxl.styles import Alignment, Font
+        except ImportError as err:
+            raise ImportError("saving to Excel needs openpyxl: pip install 'hospitools[excel]'") from err
+        path = str(path)
+        if not path.lower().endswith(".xlsx"):
+            raise ValueError(f"the file name must end in .xlsx, got {path!r}")
+
+        def plain(value):
+            """A value Excel can hold: numpy numbers as ordinary numbers, anything unusual as text."""
+            if hasattr(value, "item") and not isinstance(value, (pd.Timestamp, pd.Timedelta)):
+                value = value.item()
+            if isinstance(value, (bool, int, float, str)) or value is None:
+                return value
+            if isinstance(value, pd.Timestamp):
+                return value.to_pydatetime()
+            return str(value)
+
+        passed = sum(check.passed for check in self.checks)
+        summary = pd.DataFrame(
+            [("tool", self.tool)]
+            + [(key, plain(value)) for key, value in self.headline.items()]
+            + [("checks passed", f"{passed} of {len(self.checks)}")],
+            columns=["item", "value"],
+        )
+        assumptions = pd.DataFrame({"assumption": list(self.assumptions)})
+        sheets = {"Summary": summary, "Results": self.table, "Assumptions": assumptions, "Checks": self.diagnostics()}
+        for name, table in self.details.items():
+            title = "".join(c for c in str(name) if c not in "[]:*?/\\")[:31].strip() or "Detail"
+            title = title[0].upper() + title[1:]
+            while title in sheets:  # two details whose names shorten to the same thing
+                title = title[:28] + f" {len(sheets)}"
+            sheets[title] = table
+
+        with pd.ExcelWriter(path, engine="openpyxl") as writer:
+            for title, table in sheets.items():
+                table = table.copy()
+                for column in table.columns:
+                    if pd.api.types.is_datetime64_any_dtype(table[column]) and getattr(table[column].dt, "tz", None) is not None:
+                        table[column] = table[column].dt.tz_localize(None)  # Excel has no time zones
+                table.to_excel(writer, sheet_name=title, index=False)
+                sheet = writer.sheets[title]
+                sheet.freeze_panes = "A2"
+                for cell in sheet[1]:
+                    cell.font = Font(bold=True)
+                for position, column in enumerate(table.columns, start=1):
+                    longest = max([len(str(column))] + [len(str(v)) for v in table[column].head(200)])
+                    letter = sheet.cell(row=1, column=position).column_letter
+                    sheet.column_dimensions[letter].width = min(max(longest + 2, 10), 100)
+                    if longest > 100:
+                        for row in sheet.iter_rows(min_row=2, min_col=position, max_col=position):
+                            row[0].alignment = Alignment(wrap_text=True, vertical="top")
+        return path
+
     def __repr__(self) -> str:
         lines = [f"<hospitools result: {self.tool}>"]
         lines += [f"  {name}: {value}" for name, value in self.headline.items()]

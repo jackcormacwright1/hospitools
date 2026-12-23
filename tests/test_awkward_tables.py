@@ -35,7 +35,7 @@ def run_occupancy(spells, hospital):
 
 
 def run_beds(spells, hospital):
-    return ht.beds(spells, group="ward_group", period_start=hospital.start, period_end=hospital.end, runs=20, horizon=30)
+    return ht.beds(spells, group="ward_group", period_start=hospital.start, period_end=hospital.end, runs=20, horizon=30, refits=2)
 
 
 def run_forecast(spells, hospital):
@@ -249,12 +249,12 @@ def test_extreme_but_valid_inputs_work(hospital):
         assert len(ht.forecast(daily(60), when="day", value="value", horizon=200).to_frame().query("kind == 'forecast'")) == 200
         assert ht.forecast(daily(), when="day", value="value", horizon=1, under_cost=1e6, level=0.999).ok
 
-        nobody_leaves = ht.beds(spells.assign(discharged=pd.NaT), runs=20, horizon=30, **period)
+        nobody_leaves = ht.beds(spells.assign(discharged=pd.NaT), runs=20, horizon=30, refits=0, **period)
         assert "simulation matches occupancy in the data" in failed(nobody_leaves)
-        home_same_day = ht.beds(spells.assign(discharged=spells["admitted"] + pd.Timedelta(minutes=30)), runs=20, horizon=30, **period)
+        home_same_day = ht.beds(spells.assign(discharged=spells["admitted"] + pd.Timedelta(minutes=30)), runs=20, horizon=30, refits=0, **period)
         assert home_same_day.headline["mean occupied"] < 2  # only the few who arrive just before midnight are in at midnight
         scenarios = [ht.Scenario("no admissions", admissions=0), ht.Scenario("tiny stays", stay=0.01), ht.Scenario("long stays", stay=5)]
-        compared = ht.beds(spells, runs=20, horizon=30, scenarios=scenarios, **period).details["scenarios"].set_index("scenario")
+        compared = ht.beds(spells, runs=20, horizon=30, refits=0, scenarios=scenarios, **period).details["scenarios"].set_index("scenario")
         assert compared.loc["no admissions", "mean occupied"] == 0
         assert compared.loc["tiny stays", "mean occupied"] < compared.loc["baseline", "mean occupied"] < compared.loc["long stays", "mean occupied"]
 

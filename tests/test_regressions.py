@@ -14,7 +14,7 @@ def hospital():
 
 
 def run_beds(hospital, spells, **kwargs):
-    return ht.beds(spells, period_start=hospital.start, period_end=hospital.end, runs=30, **kwargs)
+    return ht.beds(spells, period_start=hospital.start, period_end=hospital.end, runs=30, refits=0, **kwargs)
 
 
 @pytest.mark.parametrize("no", ["N", "n", "No", "false", "0", 0, False])
@@ -67,7 +67,7 @@ def test_stays_with_no_ward_are_counted_and_reported(hospital):
     no_method = hospital.spells.copy()
     no_method.loc[no_method.index[::5], "admission_method"] = np.nan
     assert "every stay has a split" in run_beds(hospital, no_method, split="admission_method").diagnostics().query("not passed")["check"].tolist()
-    with pytest.raises(ht.ColumnError, match="have no 'admitted'"):
+    with pytest.raises(ht.ColumnError, match="'admitted' is missing at rows"):
         run_beds(hospital, hospital.spells.assign(admitted=hospital.spells["admitted"].where(hospital.spells.index != 3)))
 
 
@@ -79,7 +79,7 @@ def test_beds_and_occupancy_label_the_same_midnight():
     assert seen["2026-01-05"] == 0 and seen["2026-01-06"] == 1
     end = pd.Timestamp("2026-05-25")  # the extract is taken at 00:00 on a Monday, the last arrival still in
     stays.loc[stays["discharged"] >= end, "discharged"] = pd.NaT
-    ahead = ht.beds(stays, period_start="2026-01-05", period_end=end, start_from="current", horizon=7, runs=200).to_frame()
+    ahead = ht.beds(stays, period_start="2026-01-05", period_end=end, start_from="current", horizon=7, runs=200, refits=0).to_frame()
     # the first simulated day is that Monday; its patients are counted at 00:00 on Tuesday
     assert ahead["time"].iloc[0] == pd.Timestamp("2026-05-26")
     assert ahead["time"].iloc[-1] == pd.Timestamp("2026-06-01")
