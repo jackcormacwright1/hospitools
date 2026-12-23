@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.1 (not yet released)
+## 0.3.1
 
 Fixes to 0.3.0, the first of which changes results.
 
