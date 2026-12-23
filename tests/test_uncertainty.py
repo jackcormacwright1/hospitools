@@ -58,7 +58,8 @@ def test_the_share_of_refits_reaching_a_target(result, hospital):
     assert compared.loc[("elderly care 10% shorter", "all"), column] == 1.0
     assert compared.loc[("growth", "all"), column] == 0.0 and compared.loc[("too late to matter", "all"), column] == 0.0
     assert np.isnan(compared.loc[("baseline", "all"), column])
-    assert any("says how safe it is to count on" in line and "does exactly what it says" in line for line in result.assumptions)
+    assert any("plain count" in line and "centre on the main estimate" in line and "does exactly what it says" in line for line in result.assumptions)
+    assert compared.loc[("elderly care 10% shorter", "all"), column + ", centred on the estimate"] == 1.0
     # a target nobody could reach, and bad targets
     out_of_reach = ht.beds(hospital.spells, period_start=hospital.start, period_end=hospital.end, runs=60, refits=4,
                            target_saving=500, scenarios=[ht.Scenario("shorter", stay=0.9)])

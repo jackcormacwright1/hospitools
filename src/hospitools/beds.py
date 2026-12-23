@@ -430,6 +430,7 @@ def _simulate(model: _Model, scenario: Scenario, horizon, runs, seed, warm, leve
         # Separate random numbers for arrivals, for which stay each patient gets, for the patients already in
         # hospital, and for each change. Nothing a scenario does can then disturb the draws of anything else,
         # which is what lets every scenario be compared on the same arrivals and the same patients.
+        # A run of random numbers is only ever asked for the same things in the same order, whatever the scenario.
         position = model.order[(stream.group, stream.kind)]
 
         def streams(label, position=position):
@@ -443,21 +444,36 @@ def _simulate(model: _Model, scenario: Scenario, horizon, runs, seed, warm, leve
             out[stream.group] = out.get(stream.group, 0) + unchanged[key]
             continue
         rate = stream.per_day * stream.weekday[dates.day_of_week] * _wave(dates, model.waves[stream.kind])
-        for part, on in changes:
-            rate = np.where(on, rate * part.admissions, rate)
         rate = rate * (1.0 if level is None else level.get(stream.kind, 1.0))
+        admitted = np.ones(days)  # what the changes multiply admissions by, night by night
+        for part, on in changes:
+            admitted = np.where(on, admitted * part.admissions, admitted)
         mean = np.broadcast_to(np.clip(rate, 0, None), (runs, days))
         if paths[stream.kind] is not None:
             mean = mean * paths[stream.kind]
         # Arrivals are drawn night by night from the last night backwards, and every later draw follows that
         # order. A run with a longer warm-up therefore makes exactly the same draws for the nights it shares
         # with a shorter one, and only then goes on to the extra, earlier nights.
+        #
+        # The arrivals are always the baseline's, whatever a scenario does to admissions. Drawing them at a
+        # changed rate would use the random numbers up differently and so hand every night, earlier ones
+        # included, different patients: the comparison would then be between two unrelated hospitals.
         backwards = np.ascontiguousarray(mean[:, ::-1].T)  # one row per night, last night first
-        counts = streams("arrivals").poisson(backwards)
-        night, run = np.divmod(np.repeat(np.arange(days * runs), counts.ravel()), runs)
-        day = days - 1 - night
-        index = stream.pool.pick(len(run), streams)
-        stays = _sample(stream.pool, index, day, changes, streams)
+        run, day, stays = _arrive(stream.pool, backwards, changes, streams, runs, days)
+        if (admitted < 1).any():
+            # fewer admissions: the same patients, with some of them not admitted. Each patient has one number
+            # of their own for this, so a deeper cut leaves out everyone a shallower one does, and more.
+            kept = streams("still admitted").random(len(run)) < admitted[day]
+            run, day, stays = run[kept], day[kept], stays[kept]
+        if (admitted > 1).any():
+            # more admissions: the same patients, plus extra ones from random numbers of their own
+            more = backwards * np.clip(admitted - 1, 0, None)[::-1, None]
+
+            def extra(label, streams=streams):
+                return streams(("extra admissions", label))
+
+            added = _arrive(stream.pool, more, changes, extra, runs, days)
+            run, day, stays = (np.concatenate(pair) for pair in zip((run, day, stays), added))
         if from_now and len(stream.in_hospital):
             # patients already in a bed: draw a whole stay at least as long as theirs so far, and keep what is left
             so_far = np.tile(stream.in_hospital, runs)
@@ -484,6 +500,18 @@ def _simulate(model: _Model, scenario: Scenario, horizon, runs, seed, warm, leve
             unchanged[key] = occupied
         out[stream.group] = out.get(stream.group, 0) + occupied
     return out
+
+
+def _arrive(pool: _Pool, backwards: np.ndarray, changes, streams, runs: int, days: int):
+    """Patients arriving at the mean rates in ``backwards`` (one row per night, last night first).
+
+    Returns, for each patient, the run they are in, the day they arrive and the nights they stay.
+    """
+    counts = streams("arrivals").poisson(backwards)
+    night, run = np.divmod(np.repeat(np.arange(days * runs), counts.ravel()), runs)
+    day = days - 1 - night
+    index = pool.pick(len(run), streams)
+    return run, day, _sample(pool, index, day, changes, streams)
 
 
 def _beds_for(occupied: np.ndarray, share: float) -> int:
@@ -576,11 +604,11 @@ def beds(
     cover: tuple[float, float] = (0.85, 0.95),
     scenarios: Iterable[Scenario] = (),
     refits: int = 20,
-    target_saving: int = 1,
     runs: int = 300,
     seed: int = 0,
     period_start: str | pd.Timestamp | None = None,
     period_end: str | pd.Timestamp | None = None,
+    target_saving: int = 1,
 ) -> Result:
     """Work out how many beds are needed, by simulating admissions and lengths of stay.
 
@@ -608,8 +636,9 @@ def beds(
         The share of nights the core and the escalation beds should be enough for.
     scenarios
         ``hospitools.Scenario`` objects to compare with the baseline. Every
-        scenario sees the same simulated arrivals, so differences are the
-        scenario and not chance.
+        scenario keeps the baseline's simulated patients, adding or leaving
+        out only the ones it changes, so differences are the scenario and
+        not chance.
     refits
         How many times to refit the model to reshuffled copies of the data,
         to show how far the bed numbers could move because the data are one
@@ -617,9 +646,6 @@ def beds(
         usually matters more than simulation noise. As a guide: 0 while
         developing (fastest, no range); 20, the default, for a first look;
         100 before relying on a range; 500 or more for a formal report.
-    target_saving
-        A number of beds worth acting on. For each scenario the result says
-        in what share of the refits it saved at least this many.
     runs
         How many futures to simulate.
     seed
@@ -627,6 +653,11 @@ def beds(
     period_start, period_end
         The span the table covers. ``period_end`` is exclusive and is when
         the extract was taken: anyone not discharged by then is still in.
+    target_saving
+        A number of beds worth acting on. For each scenario the result says
+        in what share of the refits it saved at least this many, counted
+        two ways: as the refits came out, and after moving them so that they
+        centre on the main estimate, which is how the range is built.
 
     Examples
     --------
@@ -744,6 +775,7 @@ def beds(
 
         like_for_like, savings_like_for_like = refit_all(model)
         moved, savings_moved = [], {s.name: [] for s in scenarios}
+        savings_as_found = {s.name: [] for s in scenarios}
         for b in range(refits):
             rng = np.random.default_rng([seed, 31, b])
             try:
@@ -761,6 +793,7 @@ def beds(
             moved.append(without - like_for_like)
             for name, saved in saved_here.items():
                 savings_moved[name].append(saved - savings_like_for_like[name])
+                savings_as_found[name].append(saved)
         usable = len(moved)
         if usable >= max(_MIN_REFITS, (refits + 1) // 2):
             order = bed_table["group"].to_numpy()
@@ -799,16 +832,22 @@ def beds(
                 compared = details["scenarios"]
                 for figure in figures:
                     saved = figure + " saved"
-                    low, high, often = [], [], []
+                    low, high, counted, centred = [], [], [], []
                     for name, group_name, value in zip(compared["scenario"], compared["group"], compared[saved]):
                         if name == "baseline":
-                            low.append(np.nan), high.append(np.nan), often.append(np.nan)
+                            low.append(np.nan), high.append(np.nan), counted.append(np.nan), centred.append(np.nan)
                             continue
                         each = value + np.array([d.loc[group_name, figure] for d in savings_moved[name]], dtype=float)
+                        found = np.array([d.loc[group_name, figure] for d in savings_as_found[name]], dtype=float)
                         bottom, top = np.quantile(each, [0.025, 0.975])
-                        low.append(np.round(bottom)), high.append(np.round(top)), often.append(float(np.mean(each >= target_saving)))
+                        low.append(np.round(bottom)), high.append(np.round(top))
+                        counted.append(float(np.mean(found >= target_saving)))
+                        centred.append(float(np.mean(each >= target_saving)))
                     compared[f"{saved} low"], compared[f"{saved} high"] = low, high
-                    compared[f"refits saving at least {target_saving} {figure}"] = np.round(often, 2)
+                    # two different questions, so two columns: in how many refits did the scenario save this many,
+                    # and how much of the range around the main estimate lies at or above it
+                    compared[f"refits saving at least {target_saving} {figure}"] = np.round(counted, 2)
+                    compared[f"refits saving at least {target_saving} {figure}, centred on the estimate"] = np.round(centred, 2)
 
     unit_days = (finish - begin).days
     assumptions = [
@@ -879,11 +918,15 @@ def beds(
         if scenarios:
             assumptions.append(
                 "Each scenario's saving has a range of its own. On every refit the hospital is simulated with and "
-                "without the scenario on the same random numbers, so the range is for the saving itself and is not "
+                "without the scenario on the same patients, so the range is for the saving itself and is not "
                 "the gap between two separate ranges, which would be far wider. The share of refits saving at least "
-                f"{target_saving} bed{'s' if target_saving != 1 else ''} says how safe it is to count on. Both take it as "
-                "given that the scenario does exactly what it says: whether stays really can be made 10% shorter is "
-                "not something the data can answer."
+                f"{target_saving} bed{'s' if target_saving != 1 else ''} is given two ways. The first is a plain count: "
+                "in what share of the refits the scenario saved that many. The refits use fewer runs than the main "
+                "estimate and can sit a little above or below it, so the second moves them to centre on the main "
+                "estimate before counting, which is how the range is built, and is the one that agrees with the range. "
+                "When the two differ much, the saving is close to the target and neither should be leaned on. All of "
+                "it takes as given that the scenario does exactly what it says: whether stays really can be made "
+                "10% shorter is not something the data can answer."
             )
         if start_from == "current":
             assumptions.append(
