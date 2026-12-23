@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.3 (not yet released)
+## 0.1.3
 
 A hardening pass: every tool was run against about 170 deliberately awkward
 tables, and each case is now a test. The rule applied throughout is that a
