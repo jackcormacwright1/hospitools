@@ -9,6 +9,7 @@ the installed package.
 | [refinements.md](refinements.md) | Known limits of the tools that exist, and how to fix each |
 | [new-tools.md](new-tools.md) | Tools still to build: the question, the inputs, the method, the test |
 | [data-standards.md](data-standards.md) | Presets for national datasets, kept optional |
+| [core-conventions.md](core-conventions.md) | What every tool means by time, a patient, a resource and a scenario (draft) |
 | [principles.md](principles.md) | The rules every tool follows, and the working routine |
 | [release-checklist.md](release-checklist.md) | Steps for cutting a release |
 

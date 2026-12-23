@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 from hospitools.calendars import holiday_groups
+from hospitools.columns import as_moment, whole_number
 
 WARD_GROUPS = ("Medical", "Surgical", "Elderly care")
 
@@ -146,12 +147,11 @@ def make_hospital(
     >>> hospital.truth["ed_mean_daily_attendances"]
     60.0
     """
-    if days < 1:
-        raise ValueError("days must be at least 1")
-    if scale <= 0:
-        raise ValueError("scale must be positive")
-    if run_in_days < 0:
-        raise ValueError("run_in_days cannot be negative")
+    days = whole_number(days, "days", minimum=1)
+    run_in_days = whole_number(run_in_days, "run_in_days", minimum=0)
+    seed = whole_number(seed, "seed", minimum=0)
+    if not isinstance(scale, (int, float)) or not 0 < scale < float("inf"):
+        raise ValueError("scale must be a positive number")
 
     rng = np.random.default_rng(seed)
     truth = {k: (dict(v) if isinstance(v, dict) else v) for k, v in _DEFAULT_TRUTH.items()}
@@ -162,7 +162,7 @@ def make_hospital(
         truth["ed_acuity_share"][a] * truth["ed_admit_probability_by_acuity"][a] for a in truth["ed_acuity_share"]
     )
 
-    period_start = pd.Timestamp(start).normalize()
+    period_start = as_moment(start, "start").normalize()
     period_end = period_start + pd.Timedelta(days=days)
     days = days + run_in_days  # generate the run-in as well, then trim to the period below
     dates = pd.date_range(period_start - pd.Timedelta(days=run_in_days), periods=days, freq="D")

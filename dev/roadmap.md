@@ -1,58 +1,114 @@
 # Roadmap
 
-Status at the time of writing: everything for 0.1.0 is built. What remains is
-the release itself.
+Status at the time of writing: 0.1.2 is on PyPI. The hardening pass (0.1.3) is
+built and waiting to be released.
 
-## 0.1.0: a first useful release
+Two rules shape everything below.
 
-The aim is one analyst being able to answer three real questions on their own
-table: how full were we, what is coming, how many beds do we need.
+1. **Uncertainty comes with the tool.** A simulator answer without a range for
+   what the data cannot tell us is falsely precise. Every simulator supports
+   parameter uncertainty (`refits`) from its first release, and none reaches
+   1.0 without it.
+2. **Design for integration now.** The whole-hospital model is a 2.0 question,
+   but the things it would need (one meaning of time, one shape for patients
+   and events, one description of resources, one kind of scenario) are agreed
+   and used from 0.2. See [core-conventions.md](core-conventions.md).
 
-- [x] Column mapping, result object, synthetic hospital
-- [x] `occupancy`
-- [x] `forecast` (five methods, holidays, lopsided costs)
-- [x] `beds` (steady and current starts, scenarios, refit ranges)
-- [x] Charts in matplotlib and plotly, brand colours
-- [x] `compare`: differences between groups as a size and a range
-- [x] Example notebook (`examples/first_look.ipynb`)
-- [x] A worked example in the docstring of every tool, run as a test
-- [x] The items in refinements.md that were marked "before 0.1"
-- [x] Changelog
-- [ ] Release (release-checklist.md)
+Numbering: the third number is fixes only; the second adds tools without
+breaking anything; the first changes when existing code would break or the
+promise to users changes.
 
-## 0.1.x: trust before breadth
+## 0.1.3: hardening (built, not yet released)
 
-Raised by an independent review of 0.1.0, and put ahead of new tools.
+- [x] Every tool run against awkward tables, each case kept as a test
+- [x] Dates never guessed: ambiguous day/month text, numbers and mixed time zones are refused
+- [x] Arguments checked before any work is done
+- [x] New checks for duplicated extracts, mostly-empty series, totals counted as events, daily data forecast hourly
+- [x] Same data in a different row order gives the same answer
+- [x] Example notebook run as a test
+- [ ] The independent reviewer's own regression tests, if they can be obtained
 
-- [x] 0.1.1: fix the five reported faults, with a regression test for each
-- [ ] Input validation pass across every tool: for each argument, what happens with empty values, text where numbers are expected, one row, one group, duplicated rows. A fuzz-style test that feeds each tool awkward tables and requires either a right answer or a named error, never a silent wrong one
-- [ ] Independent validation on real hospital data, under that organisation's governance and outside this repository. Only the write-up (method, aggregate comparison, what was learned) comes back here
-- [ ] `result.to_excel(path)`: results, assumptions and checks in one workbook
+## 0.2.0: shared foundations
 
-## 0.2.0: flow through the front door and theatres
+No new questions answered; the ground the simulators will stand on.
 
-- `ed`: emergency department simulator (arrivals by hour, acuity streams, staffing by shift, time in department)
-- `sessions`: theatre list booking (port of the theatre scheduling model)
-- `event_times`: time-to-event summaries with censoring (length of stay, time to discharge-ready, time in department)
-- Hourly occupancy by ward with a daytime peak, to sit beside the midnight census in `beds`
-- Presets for the national emergency care and admitted patient datasets (data-standards.md)
+- Conventions for time, patients and events, resources and scenarios written down and applied to the four existing tools (core-conventions.md)
+- One `Scenario` that every simulator accepts
+- `refits` made fast enough in `beds` to be worth leaving on, and the same interface defined for every simulator to come
+- `result.to_excel(path)`: results, assumptions and checks in one workbook
+- Independent validation on real hospital data begins, under that organisation's governance and outside this repository. Only the write-up comes back here. It is listed this early on purpose: it is the item most likely to change everything after it
 
-## 0.3.0: waiting lists and clinics
+## 0.3.0: outputs people can use
 
-- `waiting_list`: stock-and-flow projection of a referral-to-treatment list, with clock rules kept generic
-- `clinics`: outpatient capacity against demand, did-not-attend rates, follow-up ratios
-- `queue`: analytic queueing answers (Erlang) as a fast check on any simulator
-- `associate` and `categorise`: the remaining analysers (new-tools.md)
+- Capacity lines and percentages in `occupancy`; weekday-by-hour summary
+- Hourly demand and daytime peak in `beds`
+- `group=` in `forecast`; an interval for a total; outside drivers; steadier holiday effects
+- `event_times`: time-to-event summaries with patients who have not got there yet
 
-## 0.4.0 and after
+## 0.4.0: emergency department
 
-- Linking tools: a forecast feeding `beds`, `ed` feeding `beds`
-- Uncertainty everywhere: every simulator offers `refits`
-- A documentation site with one page per question an analyst asks
-- Reports: a result exported to a one-page HTML or Word summary
+- `ed` simulator: arrivals by hour, acuity streams, staffing by shift, time in department
+- Ships with `refits`, and with `queue` (analytic queueing answers) as its independent check
+
+## 0.5.0: theatres
+
+- `sessions`: list booking, utilisation, overrun risk. With `refits`
+
+## 0.6.0: waiting lists and clinics
+
+- `waiting_list` and `clinics`. With `refits`
+
+## 0.7.0: national datasets
+
+- Optional presets that map published specifications onto the tools' column roles (data-standards.md)
+- Scotland and Northern Ireland bank holidays
+
+## 0.8.0: tools that feed each other
+
+- A forecast driving `beds`; `ed` admissions driving `beds`
+- Beds with a capacity limit, so patients wait
+- This is the test of the 0.2 conventions: if linking two tools needs glue code, the conventions were wrong
+
+## 0.9.0: release candidate
+
+- Validation write-up published
+- Interface review: every argument name and result column; anything to be renamed is renamed here, with warnings
+- Documentation site with one page per question an analyst asks
+
+## 1.0.0: stable
+
+The same contents as 0.9 with a promise attached: code written against 1.x
+keeps working until 2.0. Conditions:
+
+- Every tool validated against real data at one organisation or more
+- Every simulator reports parameter uncertainty
+- Interface frozen
+- One outside user or more has reported back
+
+## 1.x: depth
+
+- `associate` and `categorise`
+- One-page reports from any result
+- Speed: parallel backtests and refits
+- Worked case studies, each a full operational question end to end
+
+## 2.0.0: one hospital, one model
+
+Describe the hospital once and ask questions of the whole: the emergency
+department feeds beds, full beds hold patients in the department, theatres
+compete with emergencies for beds, discharges set the pace of the waiting
+list. Scenarios run across the system. This breaks the tool-per-table
+interface, which is why it is a major version. It may never be the right
+move: separate tools are easy to trust and explain, and a whole-hospital model
+is neither. Decide after 0.8 shows how well the tools link.
+
+## 3.0.0: beyond one hospital
+
+Speculative. Either systems (several sites plus community and social care
+capacity) or a platform (a stable interface for other people's tools).
 
 ## Not planned
 
 - Anything that needs real patient data in the repository or the tests
-- A dashboard application. The package returns results and charts; dashboards belong in the user's own tools
-- Machine-learning prediction for individual patients. This is a package for operational questions about services
+- A dashboard application
+- Machine-learning prediction for individual patients

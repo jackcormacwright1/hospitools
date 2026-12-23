@@ -25,7 +25,16 @@ import numpy as np
 import pandas as pd
 
 from hospitools.charts import Chart, Layer
-from hospitools.columns import MISSING_GROUP, ColumnError, as_flags, label_groups, resolve_columns
+from hospitools.columns import (
+    MISSING_GROUP,
+    ColumnError,
+    as_flags,
+    as_moment,
+    copied_rows_check,
+    label_groups,
+    resolve_columns,
+    whole_number,
+)
 from hospitools.results import Check, Result
 
 _WARMUP = 365  # nights simulated before the period, so that long-stay patients are in place
@@ -67,13 +76,26 @@ class Scenario:
     def __post_init__(self):
         if self.admissions < 0 or self.stay <= 0:
             raise ValueError("admissions cannot be negative and stay must be positive")
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("a scenario needs a name")
+        if self.name.strip().lower() == "baseline":
+            raise ValueError("'baseline' is the name of the unchanged case every scenario is compared with: choose another")
         if any(not 0 <= share <= 1 for share in self.divert.values()):
             raise ValueError("each divert share must be between 0 and 1")
+        if self.long_stay is not None:
+            if len(self.long_stay) != 3:
+                raise ValueError("long_stay must be (threshold, target, share), such as (21, 14, 0.5)")
+            threshold, target, share = self.long_stay
+            if not 1 <= target <= threshold:
+                raise ValueError("long_stay needs a target of at least 1 night and no more than the threshold")
+            if not 0 <= share <= 1:
+                raise ValueError("the long_stay share must be between 0 and 1")
         if self.groups is not None and isinstance(self.groups, str):
             object.__setattr__(self, "groups", (self.groups,))
 
 
-_BASELINE = Scenario("baseline")
+_BASELINE = Scenario("unchanged")
+object.__setattr__(_BASELINE, "name", "baseline")  # the one scenario allowed this name
 
 
 # ---- lengths of stay -------------------------------------------------------------------------
@@ -249,7 +271,7 @@ def _prepare(table, start, end, group, split, flags, period_start, period_end):
         raise ColumnError("the table has no rows")
     if data["start"].isna().any():
         raise ColumnError(f"{int(data['start'].isna().sum())} rows have no {start!r}. Remove them or fill them in")
-    notes = {"ungrouped": 0, "unsplit": 0, "unflagged": {}}
+    notes = {"ungrouped": 0, "unsplit": 0, "unflagged": {}, "columns": data.attrs.get("notes", [])}
     for flag in flags:
         data[flag], empty = as_flags(data[flag], flag)
         if empty:
@@ -258,10 +280,11 @@ def _prepare(table, start, end, group, split, flags, period_start, period_end):
         raise ColumnError(f"{int((data['end'] < data['start']).sum())} rows end before they start")
     first = data["start"].min().normalize()
     last = max(data["start"].max(), data["end"].max()).normalize() + pd.Timedelta(days=1)
-    begin = pd.Timestamp(period_start).normalize() if period_start is not None else first
-    finish = pd.Timestamp(period_end).normalize() if period_end is not None else last
+    begin = as_moment(period_start, "period_start").normalize() if period_start is not None else first
+    finish = as_moment(period_end, "period_end").normalize() if period_end is not None else last
     if finish <= begin:
         raise ColumnError("period_end must be after period_start")
+    notes["after_end"] = int((data["start"] >= finish).sum())
     data = data[data["start"] < finish].copy()
     if group:
         data["group"], notes["ungrouped"] = label_groups(data["group"])
@@ -275,6 +298,8 @@ def _prepare(table, start, end, group, split, flags, period_start, period_end):
     data["finished"] = data["end"].notna() & (data["end"] < finish)
     out_day = data["end"].dt.normalize().where(data["finished"], finish)
     data["nights"] = (out_day - data["day"]).dt.days
+    # the same stays in a different row order must give the same simulation for the same seed
+    data = data.sort_values(["day", "nights", "finished", "group", "kind", *flags], kind="stable", ignore_index=True)
     return data, begin, finish, notes
 
 
@@ -491,13 +516,19 @@ def beds(
     """
     if start_from not in ("steady", "current"):
         raise ValueError("start_from must be 'steady' or 'current'")
-    if horizon < 1 or runs < 10:
-        raise ValueError("horizon must be at least 1 and runs at least 10")
+    horizon = whole_number(horizon, "horizon", minimum=1)
+    runs = whole_number(runs, "runs", minimum=10)
+    refits = whole_number(refits, "refits", minimum=0)
+    seed = whole_number(seed, "seed", minimum=0)
+    cover = tuple(cover) if isinstance(cover, (list, tuple)) else ()
     if len(cover) != 2 or not 0 < cover[0] < cover[1] < 1:
         raise ValueError("cover must be two shares between 0 and 1, the smaller first, such as (0.85, 0.95)")
     scenarios = list(scenarios)
     if any(not isinstance(s, Scenario) for s in scenarios):
         raise ValueError("scenarios must be hospitools.Scenario objects")
+    names = [s.name for s in scenarios]
+    if len(set(names)) < len(names):
+        raise ValueError(f"two scenarios share a name: {sorted({n for n in names if names.count(n) > 1})}")
     flags = sorted({column for s in scenarios for column in s.divert})
 
     data, begin, finish, notes = _prepare(table, start, end, group, split, flags, period_start, period_end)
@@ -620,6 +651,9 @@ def beds(
             "which usually matters more than simulation noise: pass refits=30 to measure it."
         )
 
+    assumptions += notes["columns"]
+    if notes["after_end"]:
+        assumptions.append(f"{notes['after_end']} stays start on or after {finish:%Y-%m-%d}, the end of the period, and were left out.")
     for flag, empty in notes["unflagged"].items():
         assumptions.append(f"{empty} rows have no value in {flag!r} and are treated as not flagged.")
 
@@ -643,6 +677,9 @@ def beds(
                     else "",
                 )
             )
+    copied = copied_rows_check(table, 2 + bool(group) + bool(split) + len(flags))
+    if copied:
+        checks.append(copied)
     inside = data[data["day"] >= begin]
     days_all = (inside["day"] - begin).dt.days.to_numpy()
     early = np.mean(days_all < unit_days * 0.1) / 0.1 if len(days_all) else 1.0
