@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 
 from hospitools.charts import Chart, Layer
-from hospitools.columns import ColumnError, resolve_columns
+from hospitools.columns import MISSING_GROUP, ColumnError, as_flags, label_groups, resolve_columns
 from hospitools.results import Check, Result
 
 _WARMUP = 365  # nights simulated before the period, so that long-stay patients are in place
@@ -245,9 +245,15 @@ def _prepare(table, start, end, group, split, flags, period_start, period_end):
     roles = ["start", "end"] + (["group"] if group else []) + (["split"] if split else []) + list(flags)
     mapping = {"start": start, "end": end} | ({"group": group} if group else {}) | ({"split": split} if split else {})
     data = resolve_columns(table, roles, mapping | {f: f for f in flags}, datetimes=["start", "end"])
-    data = data.dropna(subset=["start"])
     if data.empty:
-        raise ColumnError("the table has no rows with a start time")
+        raise ColumnError("the table has no rows")
+    if data["start"].isna().any():
+        raise ColumnError(f"{int(data['start'].isna().sum())} rows have no {start!r}. Remove them or fill them in")
+    notes = {"ungrouped": 0, "unsplit": 0, "unflagged": {}}
+    for flag in flags:
+        data[flag], empty = as_flags(data[flag], flag)
+        if empty:
+            notes["unflagged"][flag] = empty
     if (data["end"] < data["start"]).any():
         raise ColumnError(f"{int((data['end'] < data['start']).sum())} rows end before they start")
     first = data["start"].min().normalize()
@@ -257,13 +263,19 @@ def _prepare(table, start, end, group, split, flags, period_start, period_end):
     if finish <= begin:
         raise ColumnError("period_end must be after period_start")
     data = data[data["start"] < finish].copy()
-    data["group"] = data["group"].astype(str) if group else ALL
-    data["kind"] = data["split"].astype(str) if split else ALL
+    if group:
+        data["group"], notes["ungrouped"] = label_groups(data["group"])
+    else:
+        data["group"] = ALL
+    if split:
+        data["kind"], notes["unsplit"] = label_groups(data["split"])
+    else:
+        data["kind"] = ALL
     data["day"] = data["start"].dt.normalize()
     data["finished"] = data["end"].notna() & (data["end"] < finish)
     out_day = data["end"].dt.normalize().where(data["finished"], finish)
     data["nights"] = (out_day - data["day"]).dt.days
-    return data, begin, finish
+    return data, begin, finish, notes
 
 
 def _fit(data, begin, finish, flags) -> _Model:
@@ -278,7 +290,7 @@ def _fit(data, begin, finish, flags) -> _Model:
         nights, finished = part["nights"].to_numpy(), part["finished"].to_numpy()
         weights = kaplan_meier_weights(nights, finished)
         use = weights > 0
-        pool = _Pool(nights[use], weights[use] / weights[use].sum(), {f: part[f].to_numpy(dtype=bool)[use] for f in flags})
+        pool = _Pool(nights[use], weights[use] / weights[use].sum(), {f: part[f].to_numpy()[use] for f in flags})
         still = data[(data["group"] == group) & (data["kind"] == kind) & ~data["finished"]]
         streams.append(_Stream(group, kind, len(part) / days, weekday, pool, still["nights"].to_numpy(), len(part)))
         rate = streams[-1].per_day * weekday[dates.day_of_week]
@@ -488,7 +500,7 @@ def beds(
         raise ValueError("scenarios must be hospitools.Scenario objects")
     flags = sorted({column for s in scenarios for column in s.divert})
 
-    data, begin, finish = _prepare(table, start, end, group, split, flags, period_start, period_end)
+    data, begin, finish, notes = _prepare(table, start, end, group, split, flags, period_start, period_end)
     model = _fit(data, begin, finish, flags)
     groups = sorted({s.group for s in model.streams})
     for s in scenarios:
@@ -499,7 +511,9 @@ def beds(
     by_group = _simulate(model, _BASELINE, horizon, runs, seed, start_from)
     bed_table, total = _bed_table(by_group, cover)
     overall = bed_table.iloc[-1]
-    nights = pd.date_range(finish, periods=horizon, freq="D")
+    # each count is labelled with the midnight it is taken at, as `occupancy` does: the first simulated
+    # day is the day the data end, and its count is taken at the midnight that closes it
+    nights = pd.date_range(finish + pd.Timedelta(days=1), periods=horizon, freq="D")
     parts = []
     for name, occupied in ({**by_group, ALL: total} if len(by_group) > 1 else {ALL: total}).items():
         low, median, high = np.quantile(occupied, [0.05, 0.5, 0.95], axis=0)
@@ -568,8 +582,9 @@ def beds(
     assumptions = [
         f"Fitted to stays starting from {begin:%Y-%m-%d} up to {finish:%Y-%m-%d} ({unit_days} days), "
         f"and simulated for the {horizon} nights from {finish:%Y-%m-%d}, {runs} times.",
-        "Beds are counted at midnight. A patient admitted and discharged on the same day never appears, "
-        "and daytime peaks will be higher than these numbers.",
+        "Beds are counted at midnight, and each row's time is that midnight: a patient admitted on Monday and "
+        "discharged on Tuesday is counted at 00:00 on Tuesday. A patient admitted and discharged on the same day "
+        "never appears, and daytime peaks will be higher than these numbers.",
         "The future is assumed to look like the data: the same admission rates, weekly pattern and mix of stays. "
         "Add a Scenario for growth or shorter stays.",
         "Lengths of stay are resampled from the data, not fitted to a curve, so long stays count in full. "
@@ -605,6 +620,9 @@ def beds(
             "which usually matters more than simulation noise: pass refits=30 to measure it."
         )
 
+    for flag, empty in notes["unflagged"].items():
+        assumptions.append(f"{empty} rows have no value in {flag!r} and are treated as not flagged.")
+
     thin = [f"{s.group}/{s.kind}" if split else s.group for s in model.streams if s.stays < _MIN_STAYS]
     checks = [
         Check(
@@ -614,6 +632,17 @@ def beds(
             + (f"; fewer than {_MIN_STAYS} in: {', '.join(thin)}. Combine small groups" if thin else ""),
         )
     ]
+    for label, column, missing in (("group", group, notes["ungrouped"]), ("split", split, notes["unsplit"])):
+        if column:
+            checks.append(
+                Check(
+                    f"every stay has a {label}",
+                    missing == 0,
+                    f"{missing} stays have no {column!r}. They are kept under {MISSING_GROUP!r} so that the total stays right"
+                    if missing
+                    else "",
+                )
+            )
     inside = data[data["day"] >= begin]
     days_all = (inside["day"] - begin).dt.days.to_numpy()
     early = np.mean(days_all < unit_days * 0.1) / 0.1 if len(days_all) else 1.0

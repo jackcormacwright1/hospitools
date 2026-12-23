@@ -141,10 +141,11 @@ result.to_frame()      # each difference with its range
 
 The answer is a size and a range ("4.8 days longer, somewhere between 4.5 and
 5.2"), never a bare p-value. Numbers are compared by mean and median, with
-ranges that make no assumption about the shape of the data, so skewed amounts
-such as lengths of stay are safe. Yes/no columns are compared as shares.
-`adjust=["age", "admission_method"]` gives both groups the same mix of patients
-first, so a difference that is only casemix disappears.
+ranges found by redrawing the data, which suits skewed amounts such as lengths
+of stay. Yes/no columns are compared as shares. `adjust=["age",
+"admission_method"]` gives both groups the same mix of patients first, which
+removes much of a difference that is only casemix. It cannot remove all of it:
+numbers are adjusted in five bands, and only for the columns you list.
 
 ## Charts
 

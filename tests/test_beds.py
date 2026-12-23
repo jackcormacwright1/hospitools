@@ -118,7 +118,7 @@ def test_starting_from_the_patients_in_hospital_now(hospital, first_year):
     result = ht.beds(spells, split="admission_method", period_start=hospital.start, period_end=cut, start_from="current", horizon=28, runs=150)
     in_hospital = int(spells["discharged"].isna().sum())
     table = result.to_frame()
-    assert len(table) == 28 and table["time"].iloc[0] == cut
+    assert len(table) == 28 and table["time"].iloc[0] == cut + pd.Timedelta(days=1)  # the midnight that closes the first day
     assert table["median"].iloc[0] == pytest.approx(in_hospital, rel=0.05)  # the first night is nearly known
     assert (table["high"] - table["low"]).iloc[0] < (table["high"] - table["low"]).iloc[-1]  # and the fan opens out
     assert result.ok
