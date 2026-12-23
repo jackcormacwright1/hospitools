@@ -26,9 +26,9 @@ import numpy as np
 import pandas as pd
 
 from hospitools.charts import Chart, Layer
-from hospitools._core import flag_column, read_intervals
+from hospitools._core import flag_column, read_intervals, record_settings
 from hospitools.columns import MISSING_GROUP, ColumnError, copied_rows_check, whole_number
-from hospitools.scenarios import BASELINE, Scenario, check_scenarios
+from hospitools.scenarios import BASELINE, Scenario, check_scenarios, describe
 from hospitools.results import Check, Result
 
 _WARMUP = 365  # nights simulated before the period, so that long-stay patients are in place
@@ -405,11 +405,18 @@ def _warm_up(model: _Model, scenarios, start_from: str, horizon: int) -> int:
     return int(min(_WARMUP, np.ceil(longest * stretch) + 1))
 
 
-def _simulate(model: _Model, scenario: Scenario, horizon, runs, seed, warm, level=None):
+def _simulate(model: _Model, scenario: Scenario, horizon, runs, seed, warm, level=None, unchanged=None):
     """Simulated midnight occupancy for each group: {group: array of shape (runs, horizon)}.
 
     ``warm`` nights are simulated first and thrown away. With ``warm`` of 0 the
     simulation starts from the patients in hospital when the data end.
+
+    ``unchanged`` is a dictionary that remembers each stream's occupancy with
+    no scenario applied. Pass the same one to every call that shares a model,
+    runs, seed, warm-up and level: a stream that a scenario does not touch is
+    then taken from it instead of being simulated again, which is exact,
+    because a scenario cannot alter the random numbers of a stream it leaves
+    alone.
     """
     from_now = warm == 0
     days = warm + horizon
@@ -429,7 +436,12 @@ def _simulate(model: _Model, scenario: Scenario, horizon, runs, seed, warm, leve
             code = zlib.crc32(repr(label).encode())
             return np.random.default_rng([seed, position, code])
 
-        changes = [(part, on) for part, on in held if part.groups is None or stream.group in part.groups]
+        changes = [(part, on) for part, on in held if on.any() and (part.groups is None or stream.group in part.groups)]
+        changes = [(part, on) for part, on in changes if part.kinds() - {"timing"}]  # a change that changes nothing
+        key = (stream.group, stream.kind)
+        if unchanged is not None and not changes and key in unchanged:
+            out[stream.group] = out.get(stream.group, 0) + unchanged[key]
+            continue
         rate = stream.per_day * stream.weekday[dates.day_of_week] * _wave(dates, model.waves[stream.kind])
         for part, on in changes:
             rate = np.where(on, rate * part.admissions, rate)
@@ -468,6 +480,8 @@ def _simulate(model: _Model, scenario: Scenario, horizon, runs, seed, warm, leve
             day = np.concatenate([day, np.zeros(len(so_far), dtype=np.int64)])
             stays = np.concatenate([stays, left.astype(np.int64)])
         occupied = _census(run, day, stays, runs, days)[:, warm:]
+        if unchanged is not None and not changes:
+            unchanged[key] = occupied
         out[stream.group] = out.get(stream.group, 0) + occupied
     return out
 
@@ -562,6 +576,7 @@ def beds(
     cover: tuple[float, float] = (0.85, 0.95),
     scenarios: Iterable[Scenario] = (),
     refits: int = 20,
+    target_saving: int = 1,
     runs: int = 300,
     seed: int = 0,
     period_start: str | pd.Timestamp | None = None,
@@ -602,6 +617,9 @@ def beds(
         usually matters more than simulation noise. As a guide: 0 while
         developing (fastest, no range); 20, the default, for a first look;
         100 before relying on a range; 500 or more for a formal report.
+    target_saving
+        A number of beds worth acting on. For each scenario the result says
+        in what share of the refits it saved at least this many.
     runs
         How many futures to simulate.
     seed
@@ -630,6 +648,7 @@ def beds(
     horizon = whole_number(horizon, "horizon", minimum=1)
     runs = whole_number(runs, "runs", minimum=10)
     refits = whole_number(refits, "refits", minimum=0)
+    target_saving = whole_number(target_saving, "target_saving", minimum=1)
     seed = whole_number(seed, "seed", minimum=0)
     cover = tuple(cover) if isinstance(cover, (list, tuple)) else ()
     if len(cover) != 2 or not 0 < cover[0] < cover[1] < 1:
@@ -643,7 +662,8 @@ def beds(
     check_scenarios(scenarios, "beds", _SUPPORTS, groups)
     warm = _warm_up(model, scenarios, start_from, horizon)
 
-    by_group = _simulate(model, BASELINE, horizon, runs, seed, warm)
+    remembered: dict = {}
+    by_group = _simulate(model, BASELINE, horizon, runs, seed, warm, unchanged=remembered)
     bed_table, total = _bed_table(by_group, cover)
     overall = bed_table.iloc[-1]
     # each count is labelled with the midnight it is taken at, as `occupancy` does: the first simulated
@@ -674,8 +694,16 @@ def beds(
                 "split": s.kind,
                 "stays": s.stays,
                 "admissions per day": round(s.per_day, 2),
-                "mean nights": round(s.pool.mean, 2),
+                # a group with nothing to learn from has no estimate: leave it empty, never a stand-in number
+                "mean nights": round(s.pool.mean, 2) if s.pool.finished.any() or s.history == "admissions" else np.nan,
                 "still in hospital": len(s.in_hospital),
+                "lengths of stay learned from": {
+                    "admissions": "stays that began in the period",
+                    "earlier stays": "earlier stays only",
+                    "none": "nothing: no stay was seen to end",
+                }[s.history],
+                "finished stays": int(s.pool.finished.sum()),
+                "kept in a bed throughout": int(_no_evidence(s).sum()) if start_from == "current" else 0,
             }
         )
     details["streams"] = pd.DataFrame(stream_rows)
@@ -683,7 +711,7 @@ def beds(
     if scenarios:
         rows = []
         for scenario in [BASELINE, *scenarios]:
-            table_s, _ = _bed_table(_simulate(model, scenario, horizon, runs, seed, warm), cover)
+            table_s, _ = _bed_table(_simulate(model, scenario, horizon, runs, seed, warm, unchanged=remembered), cover)
             table_s.insert(0, "scenario", scenario.name)
             rows.append(table_s)
         compared = pd.concat(rows, ignore_index=True)
@@ -691,8 +719,9 @@ def beds(
         compared["core beds saved"] = compared["group"].map(base["core beds"]).to_numpy() - compared["core beds"]
         compared["escalation beds saved"] = compared["group"].map(base["escalation beds"]).to_numpy() - compared["escalation beds"]
         details["scenarios"] = compared
+        details["scenario definitions"] = describe(scenarios)
 
-    usable, one_sided = 0, []
+    usable, one_sided, settled = 0, [], None
     if refits:
         # Each refit is compared with the original data simulated in exactly the same way: the same random
         # numbers and the same number of runs. What is left when one is taken from the other is the effect of
@@ -701,12 +730,20 @@ def beds(
         figures = ["core beds", "escalation beds"]
         refit_runs = max(runs // 6, 30)
 
-        def refit_beds(fitted, level=None):
-            simulated = _simulate(fitted, BASELINE, horizon, refit_runs, seed + 1000, _warm_up(fitted, [], start_from, horizon), level)
+        def refit_beds(fitted, level, scenario, seen):
+            warm_here = _warm_up(fitted, scenarios, start_from, horizon)
+            simulated = _simulate(fitted, scenario, horizon, refit_runs, seed + 1000, warm_here, level, unchanged=seen)
             return _bed_table(simulated, cover)[0].set_index("group")[figures]
 
-        like_for_like = refit_beds(model)
-        moved = []
+        def refit_all(fitted, level=None):
+            # the bed numbers for this model, and the beds each scenario saves on it: the same model and the same
+            # random numbers, with and without the scenario
+            seen: dict = {}
+            without = refit_beds(fitted, level, BASELINE, seen)
+            return without, {s.name: without - refit_beds(fitted, level, s, seen) for s in scenarios}
+
+        like_for_like, savings_like_for_like = refit_all(model)
+        moved, savings_moved = [], {s.name: [] for s in scenarios}
         for b in range(refits):
             rng = np.random.default_rng([seed, 31, b])
             try:
@@ -720,24 +757,58 @@ def beds(
                 lags = np.arange(1, (finish - begin).days)
                 spread = sd * np.sqrt((1 + 2 * np.sum((1 - lags / len(lags)) * persistence**lags)) / (len(lags) + 1))
                 level[kind] = float(np.exp(rng.normal(0, spread) - spread**2 / 2)) if sd > 0 else 1.0
-            moved.append(refit_beds(copy, level) - like_for_like)
+            without, saved_here = refit_all(copy, level)
+            moved.append(without - like_for_like)
+            for name, saved in saved_here.items():
+                savings_moved[name].append(saved - savings_like_for_like[name])
         usable = len(moved)
         if usable >= max(_MIN_REFITS, (refits + 1) // 2):
-            stacked = pd.concat(moved, keys=range(usable), names=["copy"]).reset_index()
-            spread = stacked.groupby("group", sort=False)[figures].quantile([0.025, 0.975]).unstack()
+            order = bed_table["group"].to_numpy()
             point = bed_table.set_index("group")
-            ranges = pd.DataFrame({"group": bed_table["group"].to_numpy()})
+
+            def ends(differences, which=slice(None)):
+                """Middle 95% of how far the refits moved, for each group and figure."""
+                stacked = pd.concat(differences[which], keys=range(len(differences[which])), names=["copy"]).reset_index()
+                return stacked.groupby("group", sort=False)[figures].quantile([0.025, 0.975]).unstack().reindex(order)
+
+            spread = ends(moved)
+            ranges = pd.DataFrame({"group": order})
             for figure in figures:
-                low = spread[(figure, 0.025)].reindex(ranges["group"]).to_numpy()
-                high = spread[(figure, 0.975)].reindex(ranges["group"]).to_numpy()
+                low, high = spread[(figure, 0.025)].to_numpy(), spread[(figure, 0.975)].to_numpy()
                 ranges[f"{figure} low"] = np.round(point[figure].to_numpy() + low).astype(int)
                 ranges[f"{figure} high"] = np.round(point[figure].to_numpy() + high).astype(int)
                 if usable >= 10 and (low[-1] > 0 or high[-1] < 0):  # nearly every refit moved the same way
                     one_sided.append(figure)
+            if usable >= 8:
+                # How settled are the ranges? Work them out again from each half of the refits and see how far
+                # the ends move. If the halves disagree, more refits are needed before the ranges mean much.
+                first, second = ends(moved, slice(0, None, 2)), ends(moved, slice(1, None, 2))
+                settled = int(np.ceil(np.abs(first.iloc[-1].to_numpy() - second.iloc[-1].to_numpy()).max()))
+                ranges["ends move between halves of the refits"] = np.ceil(
+                    np.abs(first.to_numpy() - second.to_numpy()).max(axis=1)
+                ).astype(int)
             details["ranges"] = ranges
             whole = ranges.iloc[-1]
             headline["core beds range from refitting"] = f"{whole['core beds low']} to {whole['core beds high']}"
             headline["escalation beds range from refitting"] = f"{whole['escalation beds low']} to {whole['escalation beds high']}"
+
+            if scenarios:
+                # The same for what each scenario saves: its saving on the original data, plus how far the saving
+                # moved from refit to refit. Because a refit's baseline and scenario share everything but the
+                # change itself, this range is far tighter than the gap between two separate ranges would be.
+                compared = details["scenarios"]
+                for figure in figures:
+                    saved = figure + " saved"
+                    low, high, often = [], [], []
+                    for name, group_name, value in zip(compared["scenario"], compared["group"], compared[saved]):
+                        if name == "baseline":
+                            low.append(np.nan), high.append(np.nan), often.append(np.nan)
+                            continue
+                        each = value + np.array([d.loc[group_name, figure] for d in savings_moved[name]], dtype=float)
+                        bottom, top = np.quantile(each, [0.025, 0.975])
+                        low.append(np.round(bottom)), high.append(np.round(top)), often.append(float(np.mean(each >= target_saving)))
+                    compared[f"{saved} low"], compared[f"{saved} high"] = low, high
+                    compared[f"refits saving at least {target_saving} {figure}"] = np.round(often, 2)
 
     unit_days = (finish - begin).days
     assumptions = [
@@ -800,6 +871,20 @@ def beds(
                 f"With {usable} refits, each end of a range rests on the one or two most extreme refits, so it is a "
                 "rough guide. Use refits=100 before relying on a range, and 500 or more for a formal report."
             )
+        if settled is not None:
+            assumptions.append(
+                f"Worked out again from each half of the refits, the ends of the whole-hospital ranges differ by up to "
+                f"{settled} bed{'s' if settled != 1 else ''}. That is how settled the ranges are."
+            )
+        if scenarios:
+            assumptions.append(
+                "Each scenario's saving has a range of its own. On every refit the hospital is simulated with and "
+                "without the scenario on the same random numbers, so the range is for the saving itself and is not "
+                "the gap between two separate ranges, which would be far wider. The share of refits saving at least "
+                f"{target_saving} bed{'s' if target_saving != 1 else ''} says how safe it is to count on. Both take it as "
+                "given that the scenario does exactly what it says: whether stays really can be made 10% shorter is "
+                "not something the data can answer."
+            )
         if start_from == "current":
             assumptions.append(
                 "The patients in hospital today, and how long each has been in, are known and are the same in every "
@@ -841,6 +926,16 @@ def beds(
                 else f"nearly every refit gave {' and '.join(one_sided)} on the same side of the answer, so the range "
                 "does not contain it. Reshuffling the data is shifting the answer as well as spreading it: "
                 "treat both the number and the range with care, and try more runs and more refits",
+            )
+        )
+    if settled is not None and usable >= 50:
+        allowed = max(2, int(round(0.01 * float(overall["core beds"]))))
+        checks.append(
+            Check(
+                "the ranges are settled",
+                settled <= allowed,
+                f"the ends of the ranges move by up to {settled} bed{'s' if settled != 1 else ''} between two halves of the refits"
+                + ("" if settled <= allowed else f", more than the {allowed} allowed for. Use more refits"),
             )
         )
     lone = [s for s in model.streams if s.history != "admissions"]
@@ -925,4 +1020,10 @@ def beds(
                 "no row has an empty end, so the simulation would start from an empty hospital" if not any(len(s.in_hospital) for s in model.streams) else f"{sum(len(s.in_hospital) for s in model.streams)} patients in hospital",
             )
         )
-    return Result("beds", headline, out, assumptions, checks, details=details, _plotter=_plot)
+    settings = record_settings(
+        "beds", table, {"start": start, "end": end, "group": group, "split": split},
+        horizon=horizon, start_from=start_from, cover=cover, scenarios=[s.name for s in scenarios],
+        refits=refits, refits_usable=usable, target_saving=target_saving, runs=runs, runs_in_each_refit=max(runs // 6, 30) if refits else None,
+        seed=seed, period_start=begin, period_end=finish, nights_simulated_first=warm,
+    )
+    return Result("beds", headline, out, assumptions, checks, details=details, settings=settings, _plotter=_plot)

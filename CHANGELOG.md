@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.3.0 (not yet released)
+
+Uncertainty for decisions: what a scenario saves now has a range, and a
+result records how it was made.
+
+### Added
+
+- **A range for what each scenario saves.** `beds` reports, for every
+  scenario and group, the beds saved with a range ("22 saved, 21 to 23") and
+  the share of refits in which it saved at least `target_saving` beds (a new
+  argument, 1 by default). On every refit the hospital is simulated with and
+  without the scenario on the same random numbers, so the range is for the
+  saving itself and is far tighter than the gap between two separate ranges.
+  It takes as given that the scenario does what it says.
+- **Results record how they were made.** Every result has `.settings`: the
+  package version, when it was run, every argument, and which of your columns
+  were used.
+- **A workbook that can be audited on its own.** `to_excel` adds a
+  Parameters sheet (from `.settings`) and, for `beds`, a Scenario definitions
+  sheet listing each change with its size, flag, groups and dates.
+- **How settled the ranges are.** The ranges are worked out again from each
+  half of the refits, and the result says how far their ends moved. With 50
+  or more refits this is also a check.
+
+### Changed
+
+- **`beds` with scenarios and refits is slower**, because each scenario is
+  now simulated on every refit: about 19 seconds for a full-size hospital with
+  four scenarios and the default 20 refits (about 7 with no scenarios, about 4
+  with scenarios and `refits=0`). Streams a scenario does not touch are not
+  simulated again, which is exact and saves what it can.
+- **The streams table no longer shows a stand-in as an estimate.** A group
+  with no finished stays to learn from showed "mean nights: 1", an internal
+  placeholder. It is now empty, and three columns say what each group's
+  lengths of stay were learned from, how many finished stays that was, and
+  how many patients are kept in a bed throughout.
+
 ## 0.2.3
 
 Two narrower faults in `beds` when starting from today's patients, found by

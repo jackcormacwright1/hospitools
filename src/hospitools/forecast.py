@@ -21,7 +21,7 @@ import pandas as pd
 
 from hospitools.calendars import holiday_groups
 from hospitools.charts import Chart, Layer
-from hospitools._core import monday_of, read_intervals, steps, whole_weeks
+from hospitools._core import monday_of, read_intervals, record_settings, steps, whole_weeks
 from hospitools.columns import ColumnError, copied_rows_check, finite_numbers, whole_number
 from hospitools.results import Check, Result
 
@@ -758,4 +758,9 @@ def forecast(
                 "unit": "% of an ordinary day" if never_negative else "added to an ordinary day",
             }
         )
-    return Result("forecast", headline, out, assumptions, checks, details=details, _plotter=_plot)
+    settings = record_settings(
+        "forecast", table, {"when": when, "value": value}, how=how, freq=freq, horizon=horizon, level=level,
+        methods=names, method_used=method, holidays=holidays if isinstance(holidays, str) or holidays is None else "dates supplied",
+        under_cost=under_cost, name=name, period_start=period_start, period_end=period_end,
+    )
+    return Result("forecast", headline, out, assumptions, checks, details=details, settings=settings, _plotter=_plot)

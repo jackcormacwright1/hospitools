@@ -28,6 +28,46 @@ HOUR = pd.Timedelta(hours=1)
 WEEK = pd.Timedelta(days=7)
 
 
+def record_settings(tool: str, table, columns: dict, **arguments) -> dict:
+    """What a result needs to carry so that someone else can see how it was produced, and repeat it.
+
+    ``columns`` maps what each column was used as to the caller's column name;
+    ``arguments`` are the tool's other arguments. Everything is reduced to
+    plain text, numbers and dates, so that it can be shown or saved anywhere.
+    """
+    import sys
+
+    import numpy
+
+    import hospitools
+
+    def plain(value):
+        if value is None or isinstance(value, (bool, int, float, str)):
+            return value
+        if isinstance(value, pd.Timestamp):
+            return value.to_pydatetime()
+        if isinstance(value, dict):
+            return ", ".join(f"{k}: {plain(v)}" for k, v in value.items()) or None
+        if isinstance(value, (list, tuple, set, pd.Index)):
+            return ", ".join(str(plain(v)) for v in value) or None
+        if hasattr(value, "item"):
+            return value.item()
+        return str(value)
+
+    settings = {
+        "tool": tool,
+        "hospitools version": hospitools.__version__,
+        "run at": pd.Timestamp.now().floor("s").to_pydatetime(),
+        "python": ".".join(str(part) for part in sys.version_info[:3]),
+        "pandas": pd.__version__,
+        "numpy": numpy.__version__,
+        "rows in table": len(table),
+    }
+    settings |= {f"column used as {role}": name for role, name in columns.items() if name}
+    settings |= {name: plain(value) for name, value in arguments.items()}
+    return settings
+
+
 def flag_column(name: str) -> str:
     """The name a caller's yes/no column is held under inside a tool."""
     return f"flag:{name}"

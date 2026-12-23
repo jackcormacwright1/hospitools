@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from hospitools._core import moments, read_intervals, to_step
+from hospitools._core import moments, read_intervals, record_settings, to_step
 from hospitools.columns import MISSING_GROUP, ColumnError, copied_rows_check
 from hospitools.charts import Chart, Layer
 from hospitools.results import Check, Result
@@ -184,4 +184,7 @@ def occupancy(
     copied = copied_rows_check(table, read.columns_used)
     if copied:
         checks.append(copied)
-    return Result("occupancy", headline, out, assumptions, checks, _plotter=_plot)
+    settings = record_settings(
+        "occupancy", table, {"start": start, "end": end, "group": group}, freq=str(freq), period_start=period_start
+    )
+    return Result("occupancy", headline, out, assumptions, checks, settings=settings, _plotter=_plot)

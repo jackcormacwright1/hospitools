@@ -1,8 +1,7 @@
 # Roadmap
 
-Status at the time of writing: 0.1.3 is on PyPI. 0.2.0 is built and waiting
-to be released, apart from real-data validation, which is ongoing work
-outside this repository.
+Status at the time of writing: 0.2.3 is on PyPI. 0.3.0 is built and waiting to
+be released. Real-data validation, listed under 0.2.0, is still to begin.
 
 Two rules shape everything below.
 
@@ -39,56 +38,61 @@ No new questions answered; the ground the simulators will stand on.
 - [x] `result.to_excel(path)`: results, assumptions and checks in one workbook
 - [ ] Independent validation on real hospital data begins, under that organisation's governance and outside this repository, following validation-protocol.md. Only the write-up comes back here. It is listed this early on purpose: it is the item most likely to change everything after it
 
-## 0.2.1: review fixes (built, not yet released)
+## 0.2.1: review fixes (released)
 
 - [x] Five faults in `beds` found by independent review of 0.2.0, and one of the same kind in `compare`, each with a regression test
 - [x] Refit ranges no longer count simulation noise as uncertainty
 
-## 0.2.2: review fixes (built, not yet released)
+## 0.2.2: review fixes (released)
 
 - [x] Three faults in `beds` found by independent review of 0.2.1, each with a regression test
 - [x] Refit ranges built from paired differences and never adjusted afterwards
 - [x] Random numbers drawn backwards in time, so the warm-up length cannot change an answer
 
-## 0.3.0: outputs people can use
+## 0.2.3: review fixes (released)
 
-Two items raised by the same review come first, because they change what a
-decision can rest on:
+- [x] Patients whose discharge cannot be estimated are kept in a bed, patient by patient, and left out of stay-shortening scenarios
 
-- **A range for what each scenario saves.** Run the baseline and the scenario on each refit, on the same random numbers, and report the spread of the difference: beds saved, its range, and the share of refits in which it saves at least a stated number of beds. "22 beds saved (14 to 31)" is a basis for an investment; "22" is not
-- **A workbook that can be audited on its own.** Two more sheets in `to_excel`: Parameters (package version, date run, seed, runs, refits, horizon, cover, which columns were used) and Scenario definitions (each change, its size, flag, groups and dates). A result needs to carry its own settings for this
-- A check on whether enough refits were run: report how much a range moves between two halves of the refits
+## 0.3.0: uncertainty for decisions (built, not yet released)
+
+- [x] A range for what each scenario saves, from paired refits, and the share of refits reaching a target saving
+- [x] Every result records how it was made (`.settings`)
+- [x] A workbook that can be audited on its own: Parameters and Scenario definitions sheets
+- [x] How settled the ranges are, from two halves of the refits
+- [x] No stand-in number shown as an estimate in the streams table
+
+## 0.4.0: outputs people can use
 
 - Capacity lines and percentages in `occupancy`; weekday-by-hour summary
 - Hourly demand and daytime peak in `beds`
 - `group=` in `forecast`; an interval for a total; outside drivers; steadier holiday effects
 - `event_times`: time-to-event summaries with patients who have not got there yet
 
-## 0.4.0: emergency department
+## 0.5.0: emergency department
 
 - `ed` simulator: arrivals by hour, acuity streams, staffing by shift, time in department
 - Ships with `refits`, and with `queue` (analytic queueing answers) as its independent check
 
-## 0.5.0: theatres
+## 0.6.0: theatres
 
 - `sessions`: list booking, utilisation, overrun risk. With `refits`
 
-## 0.6.0: waiting lists and clinics
+## 0.7.0: waiting lists and clinics
 
 - `waiting_list` and `clinics`. With `refits`
 
-## 0.7.0: national datasets
+## 0.8.0: national datasets
 
 - Optional presets that map published specifications onto the tools' column roles (data-standards.md)
 - Scotland and Northern Ireland bank holidays
 
-## 0.8.0: tools that feed each other
+## 0.9.0: tools that feed each other
 
 - A forecast driving `beds`; `ed` admissions driving `beds`
 - Beds with a capacity limit, so patients wait
 - This is the test of the 0.2 conventions: if linking two tools needs glue code, the conventions were wrong
 
-## 0.9.0: release candidate
+## 0.10.0: release candidate
 
 - Validation write-up published
 - Interface review: every argument name and result column; anything to be renamed is renamed here, with warnings
@@ -96,7 +100,7 @@ decision can rest on:
 
 ## 1.0.0: stable
 
-The same contents as 0.9 with a promise attached: code written against 1.x
+The same contents as 0.10 with a promise attached: code written against 1.x
 keeps working until 2.0. Conditions:
 
 - Every tool validated against real data at one organisation or more
@@ -119,7 +123,7 @@ compete with emergencies for beds, discharges set the pace of the waiting
 list. Scenarios run across the system. This breaks the tool-per-table
 interface, which is why it is a major version. It may never be the right
 move: separate tools are easy to trust and explain, and a whole-hospital model
-is neither. Decide after 0.8 shows how well the tools link.
+is neither. Decide after 0.9 shows how well the tools link.
 
 ## 3.0.0: beyond one hospital
 

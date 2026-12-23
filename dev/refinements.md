@@ -26,6 +26,8 @@ Each item says what is wrong or missing, why it matters, and what to do.
 | Seasonality is one smooth wave | Elective activity follows months and holidays, not a wave | Monthly factors for a split marked elective; no elective admissions on bank holidays |
 | Unlimited beds | A full hospital queues patients; demand is not what is recorded | Optional `capacity=`: admissions wait or are diverted when full, and the result reports waits |
 | Multi-year projection | The original model had it | Now expressible as dated scenarios (`starts=`); add a helper that builds a year-by-year growth scenario and reports each year |
+| Scenario refits are slow | Each scenario is simulated on every refit: about 19 seconds for four scenarios and 20 refits | Run refits in parallel; reuse arrivals across scenarios that only change lengths of stay |
+| Uncertainty about the scenario itself | A saving's range assumes stays really do get 10% shorter | Let a scenario's size be a range (`stay=(0.85, 0.95)`), drawn afresh in each refit |
 | Remaining stay of the longest-stay patients | Kept in a bed throughout when fewer than five finished stays are as long as theirs; conservative, and crude over a long horizon | Borrow from similar groups or fit a tail to the longest stays, and show the result is better calibrated before adopting it |
 | Changes to patients already in hospital | A dated change only affects patients admitted from that date | Apply duration changes to the remaining stay of patients in a bed on the start date |
 | Scenarios from the original model | Discharge-ready days and virtual wards are common questions | Add `ready_days=` (a column of days waiting after ready) and `early_discharge=(flag, days, share)` |
