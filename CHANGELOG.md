@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.3 (not yet released)
+## 0.2.3
 
 Two narrower faults in `beds` when starting from today's patients, found by
 an independent review of 0.2.2.
