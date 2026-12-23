@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 from hospitools.charts import Chart, Layer
-from hospitools.columns import ColumnError, resolve_columns
+from hospitools.columns import ColumnError, as_flags, resolve_columns
 from hospitools.results import Check, Result
 
 _MIN_ROWS = 30
@@ -162,15 +162,23 @@ def compare(
         raise ColumnError("no rows have an outcome, a group and every adjustment column")
 
     values = data["outcome"]
-    distinct = values.nunique()
-    is_share = pd.api.types.is_bool_dtype(values) or distinct == 2
-    if is_share:
-        positive = True if pd.api.types.is_bool_dtype(values) else sorted(values.unique())[-1]
-        y = (values == positive).to_numpy(dtype=float)
+    positive = None
+    if pd.api.types.is_bool_dtype(values):
+        is_share, positive, y = True, True, values.to_numpy(dtype=float)
+    elif pd.api.types.is_numeric_dtype(values):
+        # numbers are a share only when they are 0s and 1s; two other values (1 and 2 nights) are still amounts
+        is_share = bool(values.isin([0, 1]).all())
+        positive, y = (1 if is_share else None), values.to_numpy(dtype=float)
     else:
-        y = pd.to_numeric(values, errors="coerce").to_numpy(dtype=float)
-        if np.isnan(y).any():
-            raise ColumnError(f"column {outcome!r} is neither yes/no nor numbers")
+        is_share = True
+        try:
+            flags, _ = as_flags(values, outcome)  # Y/N, yes/no, true/false
+            positive, y = "yes", flags.to_numpy(dtype=float)
+        except ColumnError:
+            if values.nunique() != 2:
+                raise ColumnError(f"column {outcome!r} is neither yes/no nor numbers") from None
+            positive = sorted(values.unique(), key=str)[-1]  # two other labels: say which one is counted
+            y = (values == positive).to_numpy(dtype=float)
     groups = data["group"].to_numpy()
     names = sorted(pd.unique(groups), key=str)
     if len(names) < 2:
@@ -237,18 +245,22 @@ def compare(
         "that differs between the groups could be the reason" + (", beyond what was adjusted for." if adjust else "."),
     ]
     if is_share:
-        shown = "true" if pd.api.types.is_bool_dtype(values) else repr(positive)
+        shown = "true" if positive is True else repr(positive)
         assumptions.append(f"The outcome is yes/no, compared as the share that is {shown}, in units of 1 (0.05 is five percentage points).")
     else:
         assumptions.append(
             f"Ranges for means and medians come from redrawing each group from itself {resamples_used} times, "
-            "which makes no assumption about the shape of the data, so it is safe for skewed amounts such as lengths of stay."
+            "which assumes no particular shape for the data and suits skewed amounts such as lengths of stay. "
+            "It is approximate: with a small group, or a mean dominated by a handful of extreme values, "
+            "the true range is wider than the one shown."
         )
     if adjust:
         assumptions.append(
             "Adjusted for " + ", ".join(adjust) + ": both groups are given the same mix of these before comparing. "
             "Rows with no counterpart in the other group are left out of the adjusted figure. "
-            "Only averages are adjusted, not medians."
+            "Only averages are adjusted, not medians. Numbers are adjusted for in five bands, so differences "
+            "within a band are not removed, and nothing that was not listed is adjusted for at all: "
+            "an adjusted difference can still reflect casemix."
         )
     if dropped:
         assumptions.append(f"{dropped} rows with something missing were left out.")

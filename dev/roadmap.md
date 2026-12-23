@@ -20,6 +20,15 @@ table: how full were we, what is coming, how many beds do we need.
 - [x] Changelog
 - [ ] Release (release-checklist.md)
 
+## 0.1.x: trust before breadth
+
+Raised by an independent review of 0.1.0, and put ahead of new tools.
+
+- [x] 0.1.1: fix the five reported faults, with a regression test for each
+- [ ] Input validation pass across every tool: for each argument, what happens with empty values, text where numbers are expected, one row, one group, duplicated rows. A fuzz-style test that feeds each tool awkward tables and requires either a right answer or a named error, never a silent wrong one
+- [ ] Independent validation on real hospital data, under that organisation's governance and outside this repository. Only the write-up (method, aggregate comparison, what was learned) comes back here
+- [ ] `result.to_excel(path)`: results, assumptions and checks in one workbook
+
 ## 0.2.0: flow through the front door and theatres
 
 - `ed`: emergency department simulator (arrivals by hour, acuity streams, staffing by shift, time in department)

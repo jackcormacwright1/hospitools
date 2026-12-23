@@ -74,6 +74,42 @@ def resolve_columns(
     return out
 
 
+_YES = {"y", "yes", "true", "t", "1"}
+_NO = {"n", "no", "false", "f", "0"}
+MISSING_GROUP = "(missing)"
+
+
+def as_flags(values: pd.Series, name: str) -> tuple[pd.Series, int]:
+    """Read a yes/no column as true/false, and count how many values were empty.
+
+    Accepts real booleans, 1 and 0, and the words Y/N, yes/no, true/false in
+    any case. An empty value counts as no. Anything else is an error, because
+    guessing would silently flag the wrong patients.
+    """
+    empty = values.isna()
+    if pd.api.types.is_bool_dtype(values):
+        return values.fillna(False).astype(bool), int(empty.sum())
+    if pd.api.types.is_numeric_dtype(values):
+        odd = ~values.isin([0, 1]) & ~empty
+        if odd.any():
+            raise ColumnError(f"column {name!r} should be yes/no but has other numbers, such as {values[odd].iloc[0]!r}")
+        return (values == 1).fillna(False).astype(bool), int(empty.sum())
+    words = values.astype("string").str.strip().str.lower()
+    odd = ~words.isin(_YES | _NO) & ~empty
+    if odd.any():
+        raise ColumnError(
+            f"column {name!r} should be yes/no but has values such as {sorted(set(values[odd].astype(str)))[:3]}. "
+            "Use true/false, 1/0, Y/N or yes/no"
+        )
+    return words.isin(_YES).fillna(False).astype(bool), int(empty.sum())
+
+
+def label_groups(values: pd.Series) -> tuple[pd.Series, int]:
+    """Group labels as text, with empty ones kept under ``"(missing)"`` so that no row is silently dropped."""
+    empty = values.isna() | (values.astype("string").str.strip() == "")
+    return values.astype("string").where(~empty, MISSING_GROUP).astype(str), int(empty.sum())
+
+
 def check_interval(table: pd.DataFrame, start: str, end: str, allow_open: bool = True) -> None:
     """Check that ``end`` is never before ``start``.
 

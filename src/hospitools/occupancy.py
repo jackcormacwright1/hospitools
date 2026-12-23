@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from hospitools.columns import ColumnError, check_interval, resolve_columns
+from hospitools.columns import MISSING_GROUP, ColumnError, check_interval, label_groups, resolve_columns
 from hospitools.charts import Chart, Layer
 from hospitools.results import Check, Result
 
@@ -75,6 +75,9 @@ def occupancy(
     if data.empty:
         raise ColumnError("the table has no rows")
     check_interval(data, "start", "end")
+    ungrouped = 0
+    if group:
+        data["group"], ungrouped = label_groups(data["group"])
 
     open_stays = int(data["end"].isna().sum())
     last = max(data["start"].max(), data["end"].max()) if data["end"].notna().any() else data["start"].max()
@@ -111,6 +114,16 @@ def occupancy(
         f"{open_stays} stays have no end and are counted as still in hospital to the end of the data.",
     ]
     checks = [Check("no stay ends before it starts", True)]
+    if group:
+        checks.append(
+            Check(
+                "every stay has a group",
+                ungrouped == 0,
+                f"{ungrouped} stays have no {group!r}. They are counted under {MISSING_GROUP!r} so that totals stay right"
+                if ungrouped
+                else "",
+            )
+        )
 
     if in_progress_at_start > 0:
         # the table holds the patients who were already in a bed, so every count is complete

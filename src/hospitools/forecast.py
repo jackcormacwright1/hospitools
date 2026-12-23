@@ -565,11 +565,20 @@ def forecast(
             backtest.insert(3, "cost when planning", [held[n][1] for n in names])
     else:
         # too little history to test anything: use the simplest method asked for, and its one-step misses
-        method, folds, coverage, best = names[0] if len(names) == 1 else "recent average", 0, float("nan"), None
-        lag = 4 * _SEASON[freq]
-        chosen_errors = np.array(
-            [y[t] - _recent_average(y[:t], dates[:t], dates[t : t + 1], ctx)[0] for t in range(lag, len(y))]
-        ).reshape(1, -1)
+        # (of the methods asked for: never one the caller did not name)
+        method = next(n for n in _SIMPLEST_FIRST if n in names)
+        folds, coverage, best = 0, float("nan"), None
+        m = _SEASON[freq]
+        first = max(2 * m, min(4 * m, len(y) // 2))  # leave each method something to learn from
+        try:
+            chosen_errors = np.array(
+                [y[t] - _run(method, y[:t], dates[:t], dates[t : t + 1], ctx)[0] for t in range(first, len(y))]
+            ).reshape(1, -1)
+        except (ValueError, IndexError, np.linalg.LinAlgError) as err:
+            raise ColumnError(
+                f"{len(y)} {unit}s is too little history for the {method!r} method. Give more history, "
+                "or let the tool choose with methods='default'"
+            ) from err
         mae = {method: float(np.abs(chosen_errors).mean())}
         backtest = pd.DataFrame(columns=["method", "mean absolute error", "bias", "seconds", "chosen"])
 

@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.1
+
+Fixes for five problems found by an independent review of 0.1.0. Anyone using
+`beds` with flag columns, or grouped tools on data with missing groups, should
+upgrade.
+
+- **`beds`: text flags were misread.** A flag column holding "N" (or any other
+  text) counted as true for every patient, so a divert scenario removed
+  everyone. Flags are now read as yes/no (true/false, 1/0, Y/N, yes/no); empty
+  values count as no and are reported; anything else is an error.
+- **`occupancy`, `beds`: stays with no group were silently dropped.** They are
+  now kept under `(missing)`, so totals are right, and a check fails to say so.
+  `beds` also refuses rows with no start time instead of dropping them.
+- **`beds`: nights were labelled a day early.** A patient admitted on Monday
+  and discharged on Tuesday is now counted at 00:00 on Tuesday, as `occupancy`
+  does. The numbers are unchanged; the `time` column moves forward one day.
+- **`forecast`: exactly the minimum history crashed** with an `IndexError`.
+- **`forecast`: a method that was not asked for could be used.** With too
+  little history to backtest, `methods=["smoothing", "regression"]` returned
+  recent average. It now uses the simplest of the methods asked for, or says
+  clearly that there is too little history for it.
+- **`compare`:** yes/no text is read properly; a number column with two values
+  (1 and 2 nights) is no longer mistaken for a share; and the stated
+  assumptions are more careful about what adjustment and bootstrap ranges can
+  and cannot promise.
+
 ## 0.1.0
 
 The first usable release: four tools, each tested by recovering the known
