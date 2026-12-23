@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (not yet released)
+## 0.2.0
 
 Shared foundations: no new questions answered, but the ground the next tools
 will stand on, and bed numbers that come with a range by default.
