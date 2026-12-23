@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.1 (not yet released)
+## 0.2.1
 
 Fixes for five problems found by an independent review of 0.2.0, all in
 `beds`, and one of the same kind found in `compare` while fixing them. Anyone
