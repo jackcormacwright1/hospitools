@@ -329,17 +329,17 @@ def test_patients_in_a_ward_that_admitted_nobody_are_still_counted(finished_earl
     stays, medical_in, period = with_a_ward_that_admits_nobody(finished_earlier)
     result = ht.beds(stays, group="ward", start_from="current", horizon=2, runs=100, refits=4, **period)
     first_night = result.to_frame().set_index(["group", "time"])["mean"].xs(pd.Timestamp("2026-07-21"), level="time")
-    # with nothing to learn from they all stay; with two earlier stays to learn from, the odd one may go home
-    assert first_night["Rehabilitation"] == pytest.approx(12, abs=1.5 if finished_earlier else 0.01)
+    # nothing to learn from, or only two earlier stays that were both shorter than these already are: they all stay
+    assert first_night["Rehabilitation"] == 12
     assert first_night["all"] == pytest.approx(medical_in + 12, abs=6)  # everyone in hospital today is there
     streams = result.details["streams"].set_index("group")
     assert streams.loc["Rehabilitation", "still in hospital"] == 12 and streams.loc["Rehabilitation", "admissions per day"] == 0
     failed = result.diagnostics().query("not passed").set_index("check")["detail"]
     assert list(failed.index) == ["every group with patients in hospital admitted someone during the period"]
     assert "12 in 'Rehabilitation'" in failed.iloc[0]
-    assert ("earlier stays there" if finished_earlier else "kept in a bed throughout") in failed.iloc[0]
+    assert "kept in a bed throughout" in failed.iloc[0]
     ranges = result.details["ranges"].set_index("group")
-    assert ranges.loc["Rehabilitation", "core beds low"] >= 10  # and they are there in every refit too
+    assert ranges.loc["Rehabilitation", "core beds low"] == 12  # and they are there in every refit too
     # a planning year has no admissions to simulate for that ward, and says so instead of passing quietly
     planning = ht.beds(stays, group="ward", horizon=60, runs=60, refits=0, **period)
     assert planning.details["beds"].set_index("group").loc["Rehabilitation", "mean occupied"] == 0
@@ -421,3 +421,60 @@ def test_a_longer_warm_up_cannot_change_the_nights_that_follow_even_with_surges(
     more = module._simulate(model, baseline, 30, 20, 7, longest + 90)
     for group in enough:
         assert np.array_equal(enough[group], more[group])
+
+
+# ---- found by review of 0.2.2 ------------------------------------------------------------------
+
+
+def long_stay_ward(extra_rows=None, admitted="2025-08-01 11:00"):
+    """Medical patients arriving daily, plus 12 rehabilitation patients who have each been in for months."""
+    stays, medical_in, period = with_a_ward_that_admits_nobody(finished_earlier=False)
+    stays = stays[stays["ward"] == "Medical"]
+    rehab = pd.DataFrame({"admitted": pd.Timestamp(admitted), "discharged": pd.NaT, "ward": ["Rehabilitation"] * 12})
+    return pd.concat([stays, rehab] + ([extra_rows] if extra_rows is not None else []), ignore_index=True), period
+
+
+def rehab_occupancy(stays, period, **kwargs):
+    result = ht.beds(stays, group="ward", start_from="current", horizon=28, runs=100, refits=0, **period, **kwargs)
+    return result, result.to_frame().query("group == 'Rehabilitation'")["mean"]
+
+
+@pytest.mark.parametrize("admitted", ["2025-08-01 11:00", "2026-02-20 11:00"])  # before the period, and inside it
+def test_one_short_stay_in_the_past_does_not_send_long_stay_patients_home(admitted):
+    # a single finished six-night stay switched on "learn from history", and all 12 patients left at once
+    six_nights = pd.DataFrame({"admitted": [pd.Timestamp("2025-12-28 09:00")], "discharged": [pd.Timestamp("2026-01-03 09:00")], "ward": "Rehabilitation"})
+    for extra in (None, six_nights):
+        stays, period = long_stay_ward(extra, admitted)
+        result, occupied = rehab_occupancy(stays, period)
+        assert occupied.iloc[0] >= 12 and occupied.min() >= 12  # all twelve are still there on every night
+        assert any("12 of them have already stayed longer than all but a handful" in line for line in result.assumptions)
+
+
+def test_enough_longer_stays_in_the_past_are_learned_from():
+    # the fallback is for too little evidence, not for every long-stay ward
+    earlier = pd.DataFrame({"admitted": pd.Timestamp("2025-01-10 09:00"), "ward": ["Rehabilitation"] * 8})
+    earlier["discharged"] = earlier["admitted"] + pd.to_timedelta([375, 380, 385, 390, 395, 400, 405, 410], unit="D")
+    stays, period = long_stay_ward(earlier)
+    result, occupied = rehab_occupancy(stays, period)
+    assert 10 < occupied.iloc[0] <= 12 and occupied.iloc[-1] < 9  # they go home over the month, as the earlier ones did
+    assert not any("handful" in line for line in result.assumptions)
+
+
+def test_a_stay_of_unknown_length_cannot_be_shortened_by_a_scenario():
+    # the placeholder "stays throughout" was being cut by 20%, inventing a saving of 2.6 beds
+    stays, period = long_stay_ward()
+    result, _ = rehab_occupancy(stays, period, scenarios=[ht.Scenario("20% shorter stays", stay=0.8)])
+    compared = result.details["scenarios"].set_index(["scenario", "group"])["mean occupied"]
+    assert compared[("20% shorter stays", "Rehabilitation")] == compared[("baseline", "Rehabilitation")] == 12
+    assert compared[("20% shorter stays", "Medical")] < compared[("baseline", "Medical")]  # where stays are known, it still works
+    assert any("no scenario shortens their stays" in line for line in result.assumptions)
+
+
+def test_the_longest_stayers_of_an_ordinary_ward_are_kept_too(hospital):
+    # the same rule everywhere: someone in longer than nearly every finished stay used to be sent home next day
+    spells = hospital.spells
+    result = ht.beds(spells, split="admission_method", period_start=hospital.start, period_end=hospital.end,
+                     start_from="current", horizon=14, runs=60, refits=0)
+    kept = [line for line in result.assumptions if "handful" in line]
+    assert len(kept) == 1 and int(kept[0].split()[0]) <= 12  # a few people, not a ward
+    assert result.ok

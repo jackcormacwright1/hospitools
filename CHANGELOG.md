@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.3 (not yet released)
+
+Two narrower faults in `beds` when starting from today's patients, found by
+an independent review of 0.2.2.
+
+- **One short stay in the past could send every long-stay patient home.**
+  Twelve patients 150 nights into their stays were all predicted to leave at
+  once because the table held a single finished six-night stay for that ward:
+  any finished stay switched on learning from history. The test is now made
+  patient by patient. If fewer than five finished stays were at least as long
+  as a patient's stay so far, nothing reliable says when that patient will
+  leave, and they are kept in a bed for the whole period. This applies in
+  every ward, not only unusual ones: the handful of people who have been in
+  longer than nearly every finished stay used to be sent home the next day.
+- **A stay of unknown length could be shortened by a scenario.** Those
+  patients' stays were being cut by a stay-shortening scenario, inventing a
+  saving. They are now left out of changes to length of stay, and the result
+  says so.
+
+The rule errs towards needing more beds. Measured over 75 forecasts from
+three synthetic hospitals it adds under one bed on average, and the share of
+nights falling inside the 90% band is unchanged (87% to 92%).
+
 ## 0.2.2
 
 Fixes for three problems found by an independent review of 0.2.1, all in
