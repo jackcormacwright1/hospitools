@@ -550,9 +550,8 @@ def test_admission_changes_that_overlap_multiply_and_a_fall_then_a_rise_can_both
     assert mixed[:, :14].mean() < baseline[:, :14].mean() and mixed[:, 27].mean() > mixed[:, 13].mean()
 
 
-def test_the_share_of_refits_reaching_the_target_is_a_plain_count_of_the_refits(hospital, monkeypatch):
-    # The share used to be counted after moving the refits to centre on the main estimate, under a name that
-    # promised a plain count: 80% was reported where 95% of the refits had reached the target.
+def refit_tables(hospital, monkeypatch, **kwargs):
+    """Run beds and keep the whole-hospital bed numbers of every simulation it made, in order."""
     import sys
 
     module = sys.modules["hospitools.beds"]
@@ -564,18 +563,75 @@ def test_the_share_of_refits_reaching_the_target_is_a_plain_count_of_the_refits(
         return out
 
     monkeypatch.setattr(module, "_bed_table", remember)
+    result = ht.beds(hospital.spells, split="admission_method", period_start=hospital.start, period_end=hospital.end, **kwargs)
+    return result, tables
+
+
+def test_a_saving_and_its_range_are_the_refits_as_they_came_out(hospital, monkeypatch):
+    # The share was once counted, and the range built, after moving the refits to centre on the main estimate.
+    # First that was done under a name that promised a plain count (80% reported where 95% of refits reached the
+    # target); then, kept as a second figure, it reported savings that no refit showed.
     scenario = ht.Scenario("stays 5% shorter", stay=0.95)
-    result = ht.beds(hospital.spells, split="admission_method", scenarios=[scenario], runs=120, refits=20,
-                     period_start=hospital.start, period_end=hospital.end, target_saving=4)
-    refits = tables[5:]  # after the main estimate (three tables) and the like-for-like pair
+    result, tables = refit_tables(hospital, monkeypatch, scenarios=[scenario], runs=120, refits=20, target_saving=4)
+    refits = tables[4:]  # after the main estimate (three tables) and the like-for-like baseline
     assert len(refits) == 40
+    row = result.details["scenarios"].iloc[-1]
     for figure in ("core beds", "escalation beds"):
         saved = np.array([without[figure] - with_it[figure] for without, with_it in zip(refits[::2], refits[1::2])])
-        row = result.details["scenarios"].iloc[-1]
         assert row[f"refits saving at least 4 {figure}"] == pytest.approx(np.mean(saved >= 4), abs=0.005)
-        centred = saved - (tables[3][figure] - tables[4][figure]) + row[f"{figure} saved"]
-        assert row[f"refits saving at least 4 {figure}, centred on the estimate"] == pytest.approx(np.mean(centred >= 4), abs=0.005)
-    assert any("plain count" in line for line in result.assumptions)
+        low, high = np.round(np.quantile(saved, [0.025, 0.975]))
+        assert (row[f"{figure} saved low"], row[f"{figure} saved high"]) == (low, high)
+    assert not [c for c in result.details["scenarios"].columns if "centred" in c]
+    assert any("exactly as the refits came out" in line and "plain count" in line for line in result.assumptions)
+
+
+@pytest.mark.parametrize("seed", [4, 5, 14, 27, 29, 36])
+def test_a_rise_in_admissions_is_never_given_a_range_that_reaches_a_saving(seed):
+    # In 0.3.1 each of these small hospitals reported that 10% more admissions on the last night could save a
+    # bed: a range of "1 to 1" in one of them, with every refit said to save one. No refit had. The main estimate
+    # and its low-run counterpart differed by one bed through chance, and centring added that bed to every refit.
+    small = ht.synthetic.make_hospital(seed=seed, days=200, scale=0.2)
+    late = ht.Scenario("late", admissions=1.10, starts=small.end + pd.Timedelta(days=27))
+    result = ht.beds(small.spells, split="admission_method", horizon=28, scenarios=[late], runs=120, refits=10,
+                     period_start=small.start, period_end=small.end)
+    row = result.details["scenarios"].iloc[-1]
+    assert row["core beds saved"] <= 0 and row["core beds saved high"] <= 0 and row["escalation beds saved high"] <= 0
+    assert row["refits saving at least 1 core beds"] == 0 and row["refits saving at least 1 escalation beds"] == 0
+    assert {c.name: c.passed for c in result.checks}["every saving goes the way it must"] is True
+
+
+def test_which_way_a_scenario_can_move_beds():
+    import sys
+
+    direction = sys.modules["hospitools.beds"]._direction
+    frees = [ht.Scenario("a", admissions=0.9), ht.Scenario("b", stay=0.9), ht.Scenario("c", divert={"x": 0.5}),
+             ht.Scenario("d", long_stay=(21, 14, 0.5)), ht.Scenario.combine("e", ht.Scenario("f", stay=0.9), ht.Scenario("g", admissions=0.95))]
+    costs = [ht.Scenario("a", admissions=1.1), ht.Scenario("b", stay=1.1), ht.Scenario("c", admissions=1.1, stay=1.2)]
+    either = [ht.Scenario("a", admissions=1.1, stay=0.9), ht.Scenario.combine("b", ht.Scenario("c", admissions=1.03), ht.Scenario("d", divert={"x": 1.0}))]
+    assert [direction(s) for s in frees] == ["frees beds"] * 5
+    assert [direction(s) for s in costs] == ["costs beds"] * 3
+    assert [direction(s) for s in either] == [None, None]
+
+
+def test_a_saving_with_a_sign_it_cannot_have_fails_a_check(hospital, monkeypatch):
+    import sys
+
+    module = sys.modules["hospitools.beds"]
+    scenarios = [ht.Scenario("shorter", stay=0.9), ht.Scenario("more", admissions=1.05)]
+    kwargs = dict(split="admission_method", scenarios=scenarios, runs=60, refits=4, period_start=hospital.start, period_end=hospital.end)
+    result = ht.beds(hospital.spells, **kwargs)
+    passed = {c.name: c.passed for c in result.checks}
+    assert passed["every saving goes the way it must"] is True and passed["each saving agrees with its own range"] is True
+    # a scenario that could go either way is not judged, and with none that can be, there is no check
+    mixed = ht.beds(hospital.spells, **(kwargs | {"scenarios": [ht.Scenario("both", admissions=1.05, stay=0.9)]}))
+    assert "every saving goes the way it must" not in {c.name for c in mixed.checks}
+    # had the simulation lost track of which patients are whose, some saving would come out the wrong way round;
+    # stand in for that fault by telling the check that shorter stays can only cost beds
+    monkeypatch.setattr(module, "_direction", lambda scenario: "costs beds")
+    broken = ht.beds(hospital.spells, **kwargs)
+    check = {c.name: c for c in broken.checks}["every saving goes the way it must"]
+    assert check.passed is False and "shorter" in check.detail and "more" not in check.detail.split(":")[0]
+    assert not broken.ok
 
 
 def test_arguments_given_by_position_still_mean_what_they_meant(hospital):

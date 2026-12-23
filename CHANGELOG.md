@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.3.2 (not yet released)
+
+### Fixed
+
+- **A scenario's saving could be given a range that no refit showed.** The
+  range and one of the two target shares were built by moving the refits to
+  centre on the main estimate. The main estimate and its low-run counterpart
+  can differ by a whole bed through chance, and that bed was then added to
+  every refit: 10% more admissions on the last night of a period was reported
+  as saving "1 to 1" beds, in every refit, when no refit had saved any. The
+  range is now the middle 95% of what the scenario saved in each refit,
+  exactly as the refits came out, and the share reaching `target_saving` is a
+  plain count of them. **Ranges for savings can differ from 0.3.1 by a bed.**
+  Bed numbers, their ranges and the savings themselves are unchanged.
+- Tested against a reference of 3,000 runs on 18 cases, the low-run estimate
+  of a saving was as close to the truth as the main one, so there was no
+  offset for the centring to correct. It only added a chance shift.
+
+### Removed
+
+- The column `refits saving at least N ..., centred on the estimate`, added
+  in 0.3.1. It was the figure at fault.
+
+### Added
+
+- Two checks on scenario savings. **Every saving goes the way it must**: a
+  change that only takes patients or nights away can never cost a bed, and
+  one that only adds them can never save one, in the main estimate or in any
+  refit. A failure means a fault in hospitools, not in the data, and says so.
+  **Each saving agrees with its own range**: the main estimate uses more runs
+  than the refits and may sit one bed outside its range by chance; more than
+  one fails.
+
 ## 0.3.1
 
 Fixes to 0.3.0, the first of which changes results.

@@ -130,8 +130,7 @@ beds** (enough on 95%) as whole numbers.
   copies of the data. It shows how far the answer could move because the data
   are one sample of what the hospital can do. `refits=0` skips it.
 - So does each scenario's saving: "22 beds saved (21 to 23)", with the share
-  of refits in which it saved at least `target_saving` beds, both as a plain
-  count and centred on the main estimate. That range is for the saving
+  of refits in which it saved at least `target_saving` beds. That range is for the saving
   itself, worked out by simulating each refit with and without the scenario
   on the same patients.
 

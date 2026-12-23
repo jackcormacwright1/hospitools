@@ -514,6 +514,22 @@ def _arrive(pool: _Pool, backwards: np.ndarray, changes, streams, runs: int, day
     return run, day, _sample(pool, index, day, changes, streams)
 
 
+def _direction(scenario: Scenario) -> str | None:
+    """Which way a scenario can move beds, when that is certain whatever the data: "frees beds", "costs beds" or None.
+
+    Every scenario keeps the baseline's patients. One that only leaves patients out or shortens stays therefore
+    has no more patients in a bed than the baseline on any night of any run, so it cannot need more beds; one
+    that only adds patients or lengthens stays cannot need fewer. A scenario that does some of each could go
+    either way. This is what lets a result be checked against something known for certain.
+    """
+    parts = scenario.parts
+    takes_away = any(p.admissions < 1 or p.stay < 1 or p.divert or p.long_stay is not None for p in parts)
+    adds = any(p.admissions > 1 or p.stay > 1 for p in parts)
+    if takes_away and adds:
+        return None
+    return "costs beds" if adds else "frees beds"
+
+
 def _beds_for(occupied: np.ndarray, share: float) -> int:
     """Smallest whole number of beds that is enough on at least ``share`` of nights."""
     return int(np.quantile(occupied.ravel(), share, method="inverted_cdf"))
@@ -753,6 +769,19 @@ def beds(
         details["scenario definitions"] = describe(scenarios)
 
     usable, one_sided, settled = 0, [], None
+    apart: list[float] = []  # how far each saving lies outside its own range, in beds
+    wrong_way: set[str] = set()  # scenarios whose saving has a sign it cannot have
+    if scenarios:
+        compared = details["scenarios"]
+        for s in scenarios:
+            rows = compared[compared["scenario"] == s.name]
+            base = compared[compared["scenario"] == "baseline"].set_index("group").loc[rows["group"]]
+            gained = np.concatenate(
+                [rows[f"{f} saved"].to_numpy(dtype=float) for f in ("core beds", "escalation beds")]
+                + [base["mean occupied"].to_numpy() - rows["mean occupied"].to_numpy()]
+            )
+            if (_direction(s) == "frees beds" and (gained < 0).any()) or (_direction(s) == "costs beds" and (gained > 0).any()):
+                wrong_way.add(s.name)
     if refits:
         # Each refit is compared with the original data simulated in exactly the same way: the same random
         # numbers and the same number of runs. What is left when one is taken from the other is the effect of
@@ -773,9 +802,8 @@ def beds(
             without = refit_beds(fitted, level, BASELINE, seen)
             return without, {s.name: without - refit_beds(fitted, level, s, seen) for s in scenarios}
 
-        like_for_like, savings_like_for_like = refit_all(model)
-        moved, savings_moved = [], {s.name: [] for s in scenarios}
-        savings_as_found = {s.name: [] for s in scenarios}
+        like_for_like = refit_beds(model, None, BASELINE, {})
+        moved, savings_as_found = [], {s.name: [] for s in scenarios}
         for b in range(refits):
             rng = np.random.default_rng([seed, 31, b])
             try:
@@ -792,7 +820,6 @@ def beds(
             without, saved_here = refit_all(copy, level)
             moved.append(without - like_for_like)
             for name, saved in saved_here.items():
-                savings_moved[name].append(saved - savings_like_for_like[name])
                 savings_as_found[name].append(saved)
         usable = len(moved)
         if usable >= max(_MIN_REFITS, (refits + 1) // 2):
@@ -826,28 +853,30 @@ def beds(
             headline["escalation beds range from refitting"] = f"{whole['escalation beds low']} to {whole['escalation beds high']}"
 
             if scenarios:
-                # The same for what each scenario saves: its saving on the original data, plus how far the saving
-                # moved from refit to refit. Because a refit's baseline and scenario share everything but the
-                # change itself, this range is far tighter than the gap between two separate ranges would be.
+                # What each scenario saves has a range too, and it is simply the middle 95% of what the scenario
+                # saved in each refit. A refit's saving is already a like-for-like difference (the same model and
+                # the same patients, with and without the change), so nothing is taken from it or added to it.
+                # Moving the refits to centre on the main estimate, as is done for the bed numbers above, was
+                # tried and is wrong here: the two estimates it compares differ by whole beds through chance
+                # alone, and the shift can report a saving that no refit, and no hospital, could show.
                 compared = details["scenarios"]
+                must = {s.name: _direction(s) for s in scenarios}
                 for figure in figures:
                     saved = figure + " saved"
-                    low, high, counted, centred = [], [], [], []
+                    low, high, counted = [], [], []
                     for name, group_name, value in zip(compared["scenario"], compared["group"], compared[saved]):
                         if name == "baseline":
-                            low.append(np.nan), high.append(np.nan), counted.append(np.nan), centred.append(np.nan)
+                            low.append(np.nan), high.append(np.nan), counted.append(np.nan)
                             continue
-                        each = value + np.array([d.loc[group_name, figure] for d in savings_moved[name]], dtype=float)
                         found = np.array([d.loc[group_name, figure] for d in savings_as_found[name]], dtype=float)
-                        bottom, top = np.quantile(each, [0.025, 0.975])
+                        bottom, top = np.quantile(found, [0.025, 0.975])
                         low.append(np.round(bottom)), high.append(np.round(top))
                         counted.append(float(np.mean(found >= target_saving)))
-                        centred.append(float(np.mean(each >= target_saving)))
+                        apart.append(max(low[-1] - value, value - high[-1], 0))
+                        if (must[name] == "frees beds" and (found < 0).any()) or (must[name] == "costs beds" and (found > 0).any()):
+                            wrong_way.add(name)
                     compared[f"{saved} low"], compared[f"{saved} high"] = low, high
-                    # two different questions, so two columns: in how many refits did the scenario save this many,
-                    # and how much of the range around the main estimate lies at or above it
                     compared[f"refits saving at least {target_saving} {figure}"] = np.round(counted, 2)
-                    compared[f"refits saving at least {target_saving} {figure}, centred on the estimate"] = np.round(centred, 2)
 
     unit_days = (finish - begin).days
     assumptions = [
@@ -919,13 +948,11 @@ def beds(
             assumptions.append(
                 "Each scenario's saving has a range of its own. On every refit the hospital is simulated with and "
                 "without the scenario on the same patients, so the range is for the saving itself and is not "
-                "the gap between two separate ranges, which would be far wider. The share of refits saving at least "
-                f"{target_saving} bed{'s' if target_saving != 1 else ''} is given two ways. The first is a plain count: "
-                "in what share of the refits the scenario saved that many. The refits use fewer runs than the main "
-                "estimate and can sit a little above or below it, so the second moves them to centre on the main "
-                "estimate before counting, which is how the range is built, and is the one that agrees with the range. "
-                "When the two differ much, the saving is close to the target and neither should be leaned on. All of "
-                "it takes as given that the scenario does exactly what it says: whether stays really can be made "
+                "the gap between two separate ranges, which would be far wider. The range is the middle 95% of what "
+                "the scenario saved in each refit, exactly as the refits came out, and the share of refits saving at "
+                f"least {target_saving} bed{'s' if target_saving != 1 else ''} is a plain count of them. The refits use "
+                "fewer runs than the main estimate, so a saving can sit a bed outside its own range by chance. All "
+                "of it takes as given that the scenario does exactly what it says: whether stays really can be made "
                 "10% shorter is not something the data can answer."
             )
         if start_from == "current":
@@ -969,6 +996,34 @@ def beds(
                 else f"nearly every refit gave {' and '.join(one_sided)} on the same side of the answer, so the range "
                 "does not contain it. Reshuffling the data is shifting the answer as well as spreading it: "
                 "treat both the number and the range with care, and try more runs and more refits",
+            )
+        )
+    if any(_direction(s) for s in scenarios):
+        checks.append(
+            Check(
+                "every saving goes the way it must",
+                not wrong_way,
+                "a change that only takes patients or nights away never cost a bed, and one that only adds them never "
+                "saved one, in the main estimate or in any refit"
+                if not wrong_way
+                else f"{', '.join(sorted(wrong_way))}: a saving has a sign that the change cannot produce. This is a fault "
+                "in hospitools and not in your data: do not use these savings, and please report it",
+            )
+        )
+    if apart:
+        checks.append(
+            Check(
+                "each saving agrees with its own range",
+                bool(max(apart) <= 1),
+                "every saving lies inside its range"
+                if max(apart) == 0
+                else f"{sum(a > 0 for a in apart)} of {len(apart)} savings lie outside their ranges, by up to {max(apart):.0f} "
+                f"bed{'s' if max(apart) != 1 else ''}"
+                + (
+                    ": the refits use fewer runs than the main estimate, and one bed is within what chance does"
+                    if max(apart) <= 1
+                    else ". The main estimate and the refits disagree by more than chance should allow: use more runs"
+                ),
             )
         )
     if settled is not None and usable >= 50:
