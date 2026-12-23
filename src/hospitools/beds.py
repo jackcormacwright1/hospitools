@@ -33,6 +33,7 @@ from hospitools.results import Check, Result
 
 _WARMUP = 365  # nights simulated before the period, so that long-stay patients are in place
 _MIN_STAYS = 30
+_MIN_EVIDENCE = 5  # finished stays at least as long as a patient's stay so far, below which their discharge is unknown
 _MIN_REFITS = 2  # fewer usable refits than this (or than half of those asked for) and no range is reported
 _SUPPORTS = {"demand", "duration", "routing", "timing"}  # the kinds of scenario change this simulator can make
 ALL = "all"
@@ -74,6 +75,7 @@ class _Pool:
     nights: np.ndarray
     weights: np.ndarray
     flags: dict[str, np.ndarray]
+    finished: np.ndarray  # true where the stay was seen to end; false where it is only a stay-so-far
     _tables: tuple | None = None
 
     @property
@@ -318,7 +320,9 @@ def _fit(data, begin, finish, flags) -> _Model:
         nights, finished = part["nights"].to_numpy(), part["finished"].to_numpy()
         weights = kaplan_meier_weights(nights, finished)
         use = weights > 0
-        pool = _Pool(nights[use], weights[use] / weights[use].sum(), {f: part[flag_column(f)].to_numpy()[use] for f in flags})
+        pool = _Pool(
+            nights[use], weights[use] / weights[use].sum(), {f: part[flag_column(f)].to_numpy()[use] for f in flags}, finished[use]
+        )
         still = data[(data["group"] == group) & (data["kind"] == kind) & ~data["finished"]]
         streams.append(_Stream(group, kind, len(part) / days, weekday, pool, still["nights"].to_numpy(), len(part)))
         rate = streams[-1].per_day * weekday[dates.day_of_week]
@@ -347,9 +351,9 @@ def _fit(data, begin, finish, flags) -> _Model:
             weights = kaplan_meier_weights(nights, finished)
             use = weights > 0
             flags_held = {f: earlier[flag_column(f)].to_numpy()[use] for f in flags}
-            pool, history = _Pool(nights[use], weights[use] / weights[use].sum(), flags_held), "earlier stays"
+            pool, history = _Pool(nights[use], weights[use] / weights[use].sum(), flags_held, finished[use]), "earlier stays"
         else:
-            pool, history = _Pool(np.array([1]), np.array([1.0]), {f: np.array([False]) for f in flags}), "none"
+            pool, history = _Pool(np.array([1]), np.array([1.0]), {f: np.array([False]) for f in flags}, np.array([False])), "none"
         streams.append(_Stream(group, kind, 0.0, np.ones(7), pool, still["nights"].to_numpy(), 0, history))
         waves.setdefault(kind, (0.0, 0.0))
         surges.setdefault(kind, (0.0, 0.0))
@@ -365,6 +369,18 @@ def _census(run, day, stays, runs, days):
     arrived = np.bincount(run * width + day, minlength=runs * width).reshape(runs, width)
     left = np.bincount(run * width + out_day, minlength=runs * width).reshape(runs, width)
     return np.cumsum(arrived - left, axis=1)[:, :days].astype(np.int32)
+
+
+def _no_evidence(stream: _Stream) -> np.ndarray:
+    """For each patient in hospital: true if too few finished stays were at least as long as theirs so far.
+
+    A patient's remaining stay is drawn from stays that lasted at least as
+    long as theirs has. When fewer than ``_MIN_EVIDENCE`` finished stays did,
+    whatever is drawn says more about those few than about this patient.
+    """
+    seen_to_end = np.sort(stream.pool.nights[stream.pool.finished])
+    at_least_as_long = len(seen_to_end) - np.searchsorted(seen_to_end, stream.in_hospital, side="left")
+    return at_least_as_long < _MIN_EVIDENCE
 
 
 def _warm_up(model: _Model, scenarios, start_from: str, horizon: int) -> int:
@@ -441,11 +457,13 @@ def _simulate(model: _Model, scenario: Scenario, horizon, runs, seed, warm, leve
             pick = np.minimum(np.searchsorted(cumulative, draw, side="right") - 1, len(order) - 1)
             whole = np.where(below >= 1 - 1e-12, so_far + 1, sorted_nights[np.maximum(pick, 0)])
             left = np.maximum(whole - so_far, 0)
-            if stream.history == "none":
-                left = np.full(len(so_far), days)  # nothing to learn a discharge from: they stay throughout
             shorter = float(np.prod([part.stay for part, on in changes if on[0]]))  # changes already holding today
             if shorter != 1.0:
                 left = np.where(left > 0, np.maximum(np.round(left * shorter), 1), 0)
+            # A patient who has already stayed longer than all but a handful of finished stays: nothing reliable
+            # says when they will leave. They are kept in a bed throughout, and no change to lengths of stay is
+            # applied to them, because shortening a stay of unknown length would invent a saving.
+            left = np.where(np.tile(_no_evidence(stream), runs), days, left)
             run = np.concatenate([run, np.repeat(np.arange(runs), len(stream.in_hospital))])
             day = np.concatenate([day, np.zeros(len(so_far), dtype=np.int64)])
             stays = np.concatenate([stays, left.astype(np.int64)])
@@ -745,6 +763,14 @@ def beds(
             f"The simulation starts from the {sum(len(s.in_hospital) for s in model.streams)} patients in hospital when "
             "the data end. Each is given a whole stay at least as long as theirs so far."
         )
+        unknown = int(sum(_no_evidence(s).sum() for s in model.streams))
+        if unknown:
+            assumptions.append(
+                f"{unknown} of them have already stayed longer than all but a handful of finished stays (fewer than "
+                f"{_MIN_EVIDENCE} were as long), so nothing reliable says when they will leave. They are kept in a bed for "
+                "the whole period, which errs towards needing more beds, and no scenario shortens their stays: "
+                "the saving from shortening a stay of unknown length cannot be estimated."
+            )
     if unit_days < 365:
         assumptions.append("Less than a year of data, so no seasonal wave could be estimated.")
     else:
@@ -822,11 +848,14 @@ def beds(
         described = []
         for s in lone:
             where = f"{s.group}/{s.kind}" if split and group else (s.kind if split else s.group)
-            learned = (
-                "their lengths of stay are taken from earlier stays there, which are few and run long"
-                if s.history == "earlier stays"
-                else "nothing is known about how long they will stay, so they are kept in a bed throughout"
-            )
+            kept = int(_no_evidence(s).sum())
+            if kept == len(s.in_hospital):
+                learned = "nothing reliable is known about how long they will stay, so they are kept in a bed throughout"
+            else:
+                learned = (
+                    "lengths of stay are taken from earlier stays there, which are few and run long; "
+                    f"{kept} have already stayed longer than those can speak for and are kept in a bed throughout"
+                )
             described.append(f"{len(s.in_hospital)} in {where!r} ({learned})")
         checks.append(
             Check(
