@@ -13,8 +13,11 @@
 9. **Gives the same answer for the same data.** Row order, index labels and how dates or categories are stored must not change a result.
 10. **Names carry no meaning.** What a scenario, a column or a group is called must never change a number. Callers' column names are kept apart from the names tools use internally.
 11. **Randomness is partitioned.** Each source of chance (arrivals, lengths of stay, patients already present, each scenario change) has its own stream of random numbers, so that changing one thing cannot disturb the draws of another. Every scenario and every refit is compared on the same random numbers.
-12. **What is observed is not resampled.** Uncertainty is estimated for what was estimated (rates, lengths of stay), never for what is known (who is in hospital today).
-13. **Stays light.** numpy and pandas in the base install. Anything heavier is an optional extra with a clear message when it is missing.
+12. **A reported range is never adjusted to look right.** If the answer falls outside its own range, the range stands and a check says so.
+13. **Work done for accuracy cannot change the answer.** Simulating more nights beforehand, or adding a scenario that cannot reach the period, leaves every number exactly as it was.
+14. **Everything observed is in the model.** Every row a caller supplies is either used or reported as left out; nobody in hospital is dropped because their group is unusual.
+15. **What is observed is not resampled.** Uncertainty is estimated for what was estimated (rates, lengths of stay), never for what is known (who is in hospital today).
+16. **Stays light.** numpy and pandas in the base install. Anything heavier is an optional extra with a clear message when it is missing.
 
 ## Words
 

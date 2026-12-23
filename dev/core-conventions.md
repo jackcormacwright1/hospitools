@@ -142,7 +142,8 @@ Rules:
 - A headline number from a simulator is followed by its range whenever refits were run, and by a plain statement that none was when they were not.
 - Refits resample whole blocks of time (weeks), not single rows, so that busy spells stay together.
 - Refits change only what was estimated. Anything observed (the patients present at the start) is identical in every refit.
-- Every refit is simulated on the same random numbers, so that a range shows what the data cannot tell us and not simulation noise.
+- Every refit is simulated on the same random numbers, and compared with the original data simulated the same way. A range is the answer plus the spread of those differences. This cancels most simulation noise, not all of it.
+- A range is reported as computed. If the answer lies outside it, that is flagged, not hidden.
 - A range says how many refits it rests on. Twenty is a first look; a hundred before relying on it; several hundred for a formal report.
 
 Today (0.2): `beds` does this, with refits on by default (20). The shape
