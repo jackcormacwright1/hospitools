@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.2 (not yet released)
+## 0.1.2
 
 - **`compare`: numbers stored as text work again.** A column such as
   `"1", "2", "3"`, as read from a CSV, was rejected in 0.1.1. It is read as
