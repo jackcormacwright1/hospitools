@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (not yet released)
+## 0.3.0
 
 Uncertainty for decisions: what a scenario saves now has a range, and a
 result records how it was made.
