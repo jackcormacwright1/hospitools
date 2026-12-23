@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.2.3 is on PyPI. 0.3.0 is built and waiting to
+Status at the time of writing: 0.3.0 is on PyPI. 0.3.1 is built and waiting to
 be released. Real-data validation, listed under 0.2.0, is still to begin.
 
 Two rules shape everything below.
@@ -53,13 +53,21 @@ No new questions answered; the ground the simulators will stand on.
 
 - [x] Patients whose discharge cannot be estimated are kept in a bed, patient by patient, and left out of stay-shortening scenarios
 
-## 0.3.0: uncertainty for decisions (built, not yet released)
+## 0.3.0: uncertainty for decisions (released)
 
 - [x] A range for what each scenario saves, from paired refits, and the share of refits reaching a target saving
 - [x] Every result records how it was made (`.settings`)
 - [x] A workbook that can be audited on its own: Parameters and Scenario definitions sheets
 - [x] How settled the ranges are, from two halves of the refits
 - [x] No stand-in number shown as an estimate in the streams table
+
+## 0.3.1: review fixes (built, not yet released)
+
+- [x] A scenario that changes admissions keeps the baseline's patients, so nights before a change are identical and savings are not chance
+- [x] The share of refits reaching a target is given as a plain count and as the centred figure, each named for what it is
+- [x] `target_saving` moved to the end of the arguments; a test fixes every tool's argument order
+- [x] `.settings` records the resamples really used, and a custom holiday calendar date by date
+- [x] A scenario for an empty list of groups is refused
 
 ## 0.4.0: outputs people can use
 

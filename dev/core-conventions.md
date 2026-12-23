@@ -110,7 +110,7 @@ Rules:
 - **Named.** Every scenario has a name; `baseline` is reserved.
 - **Scoped.** Any change can be limited to named streams.
 - **Applied to individuals.** A change acts on simulated patients, not on averages, so that "divert short stays" removes short stays and not a slice of everyone.
-- **Compared on the same randomness.** Every scenario sees the same simulated arrivals as the baseline, so a difference is the scenario and not chance.
+- **Compared on the same patients.** A scenario keeps the baseline's simulated patients and only adds or leaves out the ones it changes, so a difference is the scenario and not chance. Separate random numbers are not enough on their own: a run of random numbers must be asked for the same things, in the same order, whatever the scenario. Drawing arrivals again at a changed rate breaks this (it did in 0.3.0), because how many random numbers a count uses up depends on the rate. A rise is therefore extra arrivals from a stream of their own, and a fall is the same arrivals thinned, with one number per patient so that a deeper fall is a subset of a shallower one. The test every simulator must pass: a change that starts on night N leaves nights before N identical to the baseline, run by run.
 - **Composable.** Two scenarios can be combined into a third, and the order must not matter where it logically should not.
 
 Today (0.2): `hospitools.scenarios.Scenario` has `admissions`, `stay`,

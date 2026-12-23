@@ -124,15 +124,16 @@ beds** (enough on 95%) as whole numbers.
 - A `Scenario` changes admissions, shortens stays, diverts flagged patients or
   caps long stays, for every group or some, for good or between two dates
   (`starts=`, `ends=`). `Scenario.combine` puts several together. Every
-  scenario sees the same simulated arrivals, so the difference is the scenario
-  and not chance.
+  scenario keeps the baseline's simulated patients, adding or leaving out only
+  the ones it changes, so the difference is the scenario and not chance.
 - Each bed number comes with a range, from refitting the model to reshuffled
   copies of the data. It shows how far the answer could move because the data
   are one sample of what the hospital can do. `refits=0` skips it.
 - So does each scenario's saving: "22 beds saved (21 to 23)", with the share
-  of refits in which it saved at least `target_saving` beds. That range is
-  for the saving itself, worked out by simulating each refit with and without
-  the scenario on the same random numbers.
+  of refits in which it saved at least `target_saving` beds, both as a plain
+  count and centred on the main estimate. That range is for the saving
+  itself, worked out by simulating each refit with and without the scenario
+  on the same patients.
 
 ### Comparing groups
 

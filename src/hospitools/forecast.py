@@ -758,9 +758,12 @@ def forecast(
                 "unit": "% of an ordinary day" if never_negative else "added to an ordinary day",
             }
         )
+    supplied = {} if isinstance(holidays, str) or holidays is None else groups
     settings = record_settings(
         "forecast", table, {"when": when, "value": value}, how=how, freq=freq, horizon=horizon, level=level,
         methods=names, method_used=method, holidays=holidays if isinstance(holidays, str) or holidays is None else "dates supplied",
+        # a calendar of the caller's own cannot be found again from its name, so the dates themselves are kept
+        **{f"holiday dates: {group}": ", ".join(f"{day:%Y-%m-%d}" for day in sorted(set(days))) for group, days in supplied.items()},
         under_cost=under_cost, name=name, period_start=period_start, period_end=period_end,
     )
     return Result("forecast", headline, out, assumptions, checks, details=details, settings=settings, _plotter=_plot)

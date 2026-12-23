@@ -19,6 +19,7 @@ from hospitools.results import Check, Result
 
 _MIN_ROWS = 30
 _MAX_DRAWS = 40_000_000  # rows x resamples the bootstrap is allowed to draw
+_ADJUSTED_RESAMPLES = 500  # the most resamples an adjusted difference uses
 
 
 def _wilson(successes: int, n: int, z: float) -> tuple[float, float]:
@@ -208,6 +209,7 @@ def compare(
 
     rng = np.random.default_rng(seed)
     resamples_used = int(max(200, min(resamples, _MAX_DRAWS // max(len(y), 1))))
+    resamples_adjusted = min(resamples_used, _ADJUSTED_RESAMPLES)  # each one refits every stratum, so fewer
     z = NormalDist().inv_cdf(1 - (1 - level) / 2)
     strata = _strata(data, held).to_numpy() if adjust else None
     # the same rows in a different order must give the same ranges for the same seed
@@ -220,7 +222,7 @@ def compare(
         base = {"group": name, "reference": reference, "rows in group": len(a), "rows in reference": len(b)}
         if adjust:
             difference, low, high, matched = _adjusted_difference(
-                a, strata[groups == name], b, strata[groups == reference], min(resamples_used, 500), level, rng
+                a, strata[groups == name], b, strata[groups == reference], resamples_adjusted, level, rng
             )
             matched_shares.append(matched)
             label = "share (adjusted)" if is_share else "mean (adjusted)"
@@ -278,6 +280,7 @@ def compare(
         assumptions.append(
             "Adjusted for " + ", ".join(adjust) + ": both groups are given the same mix of these before comparing. "
             "Rows with no counterpart in the other group are left out of the adjusted figure. "
+            f"Its range comes from redrawing the data {resamples_adjusted} times. "
             "Only averages are adjusted, not medians. Numbers are adjusted for in five bands, so differences "
             "within a band are not removed, and nothing that was not listed is adjusted for at all: "
             "an adjusted difference can still reflect casemix."
@@ -320,6 +323,8 @@ def compare(
 
     settings = record_settings(
         "compare", table, {"outcome": outcome, "group": group, "adjustment": ", ".join(adjust)},
-        reference=str(reference), level=level, resamples=resamples, resamples_used=resamples_used, seed=seed,
+        reference=str(reference), level=level, resamples=resamples, seed=seed,
+        **({} if is_share else {"resamples used for means and medians": resamples_used}),
+        **({"resamples used for adjusted differences": resamples_adjusted} if adjust else {}),
     )
     return Result("compare", headline, out, assumptions, checks, details={"groups": summary}, settings=settings, _plotter=_plot)

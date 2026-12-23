@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.1 (not yet released)
+
+Fixes to 0.3.0, the first of which changes results.
+
+### Fixed
+
+- **A scenario that changes admissions was not compared on the same
+  patients.** Arrivals were drawn again at the changed rate, which gave every
+  night different patients, including nights before the change began. The
+  difference between scenario and baseline was then mostly chance: a 3% rise
+  in admissions on the last night of a four-week period was reported as
+  saving at least one bed in two refits out of three. A scenario now keeps
+  the baseline's patients. A rise adds patients from random numbers of their
+  own; a fall leaves some of the same patients out, and a deeper fall leaves
+  out everyone a shallower one does. **Savings and ranges for scenarios that
+  change admissions will differ from 0.3.0, and the ranges are much tighter.**
+  The baseline, and scenarios that leave admissions alone, are exactly as
+  before.
+- **The share of refits reaching `target_saving` was not the share of
+  refits.** It was counted after moving the refits to centre on the main
+  estimate. There are now two columns: `refits saving at least N core beds`
+  is a plain count of the refits, and `..., centred on the estimate` is the
+  adjusted figure, which agrees with the range. The result explains both.
+- **`target_saving` had been added in the middle of `beds`' arguments**, so a
+  call that gave `runs` and `seed` by position ran with the wrong values. It
+  is now the last argument, and a test fixes the order of every tool's
+  arguments.
+- `compare` recorded the number of resamples asked for when an adjusted
+  difference had used at most 500. `.settings` now records what means and
+  medians used and what adjusted differences used, and the result says how
+  many the adjusted range rests on.
+- `forecast` recorded a holiday calendar of your own as "dates supplied".
+  `.settings` and the Parameters sheet now list the dates, group by group.
+- `Scenario(groups=[])` changed nothing while being documented as applying to
+  every group. An empty selection is now refused.
+
 ## 0.3.0
 
 Uncertainty for decisions: what a scenario saves now has a range, and a

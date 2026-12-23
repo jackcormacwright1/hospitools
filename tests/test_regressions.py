@@ -478,3 +478,161 @@ def test_the_longest_stayers_of_an_ordinary_ward_are_kept_too(hospital):
     kept = [line for line in result.assumptions if "handful" in line]
     assert len(kept) == 1 and int(kept[0].split()[0]) <= 12  # a few people, not a ward
     assert result.ok
+
+
+# ---- found in 0.3.0 --------------------------------------------------------------------------
+
+
+def fitted(hospital):
+    import sys
+
+    module = sys.modules["hospitools.beds"]
+    data, begin, finish, _, _ = module._prepare(
+        hospital.spells, "admitted", "discharged", None, "admission_method", [], hospital.start, hospital.end
+    )
+    return module, module._fit(data, begin, finish, [])
+
+
+def simulated(module, model, scenario, horizon=28, runs=60):
+    warm = module._warm_up(model, [scenario], "steady", horizon)
+    baseline = module._simulate(model, module.BASELINE, horizon, runs, 0, warm)["all"]
+    return baseline, module._simulate(model, scenario, horizon, runs, 0, warm)["all"]
+
+
+@pytest.mark.parametrize("admissions", [1.03, 1.5, 0.9, 0.0])
+def test_a_change_to_admissions_leaves_every_earlier_night_exactly_as_it_was(hospital, admissions):
+    # Arrivals used to be drawn again at the changed rate. That used the random numbers up differently, so a 3%
+    # rise on the last night gave every earlier night different patients, and the "saving" was noise: more
+    # admissions were reported as releasing beds in two refits out of three.
+    module, model = fitted(hospital)
+    late = ht.Scenario("late", admissions=admissions, starts=hospital.end + pd.Timedelta(days=27))
+    baseline, changed = simulated(module, model, late)
+    assert (baseline[:, :27] == changed[:, :27]).all()
+    assert (changed[:, 27] >= baseline[:, 27]).all() if admissions > 1 else (changed[:, 27] <= baseline[:, 27]).all()
+    assert (changed[:, 27] != baseline[:, 27]).any()
+
+
+def test_more_admissions_starting_late_are_never_reported_as_saving_beds(hospital):
+    late = ht.Scenario("3% more on the last night", admissions=1.03, starts=hospital.end + pd.Timedelta(days=27))
+    result = ht.beds(hospital.spells, split="admission_method", horizon=28, scenarios=[late], runs=120, refits=20,
+                     period_start=hospital.start, period_end=hospital.end)
+    row = result.details["scenarios"].iloc[-1]
+    assert row["core beds saved"] <= 0 and row["core beds saved high"] <= 0 and row["escalation beds saved high"] <= 0
+    assert row[[c for c in row.index if c.startswith("refits saving at least")]].eq(0).all()
+
+
+def test_a_scenario_keeps_the_baseline_patients_and_only_adds_or_leaves_some_out(hospital):
+    # with the same patients underneath, more admissions can only add to any night and fewer can only take away,
+    # and a deeper cut leaves out everyone a shallower one does
+    module, model = fitted(hospital)
+    baseline, more = simulated(module, model, ht.Scenario("more", admissions=1.1))
+    _, fewer = simulated(module, model, ht.Scenario("fewer", admissions=0.9))
+    _, far_fewer = simulated(module, model, ht.Scenario("far fewer", admissions=0.7))
+    assert (more >= baseline).all() and (fewer <= baseline).all() and (far_fewer <= fewer).all()
+
+
+@pytest.mark.parametrize("admissions", [1.2, 0.7])
+def test_a_change_to_admissions_still_changes_occupancy_by_the_right_amount(hospital, admissions):
+    module, model = fitted(hospital)
+    baseline, changed = simulated(module, model, ht.Scenario("changed", admissions=admissions), horizon=120, runs=200)
+    assert changed.mean() / baseline.mean() == pytest.approx(admissions, rel=0.01)
+
+
+def test_admission_changes_that_overlap_multiply_and_a_fall_then_a_rise_can_both_hold(hospital):
+    module, model = fitted(hospital)
+    rise = ht.Scenario("rise", admissions=1.25)
+    fall = ht.Scenario("fall", admissions=0.8)
+    baseline, both = simulated(module, model, ht.Scenario.combine("both", rise, fall))
+    assert (both == baseline).all()  # 1.25 x 0.8 is no change at all
+    first = ht.Scenario("fall first", admissions=0.8, ends=hospital.end + pd.Timedelta(days=14))
+    then = ht.Scenario("then rise", admissions=1.2, starts=hospital.end + pd.Timedelta(days=14))
+    baseline, mixed = simulated(module, model, ht.Scenario.combine("fall then rise", first, then))
+    assert mixed[:, :14].mean() < baseline[:, :14].mean() and mixed[:, 27].mean() > mixed[:, 13].mean()
+
+
+def test_the_share_of_refits_reaching_the_target_is_a_plain_count_of_the_refits(hospital, monkeypatch):
+    # The share used to be counted after moving the refits to centre on the main estimate, under a name that
+    # promised a plain count: 80% was reported where 95% of the refits had reached the target.
+    import sys
+
+    module = sys.modules["hospitools.beds"]
+    tables, original = [], module._bed_table
+
+    def remember(by_group, cover):
+        out = original(by_group, cover)
+        tables.append(out[0].set_index("group").loc["all"])
+        return out
+
+    monkeypatch.setattr(module, "_bed_table", remember)
+    scenario = ht.Scenario("stays 5% shorter", stay=0.95)
+    result = ht.beds(hospital.spells, split="admission_method", scenarios=[scenario], runs=120, refits=20,
+                     period_start=hospital.start, period_end=hospital.end, target_saving=4)
+    refits = tables[5:]  # after the main estimate (three tables) and the like-for-like pair
+    assert len(refits) == 40
+    for figure in ("core beds", "escalation beds"):
+        saved = np.array([without[figure] - with_it[figure] for without, with_it in zip(refits[::2], refits[1::2])])
+        row = result.details["scenarios"].iloc[-1]
+        assert row[f"refits saving at least 4 {figure}"] == pytest.approx(np.mean(saved >= 4), abs=0.005)
+        centred = saved - (tables[3][figure] - tables[4][figure]) + row[f"{figure} saved"]
+        assert row[f"refits saving at least 4 {figure}, centred on the estimate"] == pytest.approx(np.mean(centred >= 4), abs=0.005)
+    assert any("plain count" in line for line in result.assumptions)
+
+
+def test_arguments_given_by_position_still_mean_what_they_meant(hospital):
+    # target_saving was added in the middle of the arguments, so a call that gave runs and seed by position
+    # ran with the seed as the number of runs
+    result = ht.beds(hospital.spells, "admitted", "discharged", None, "admission_method", 28, "steady", (0.85, 0.95),
+                     (), 0, 100, 42, hospital.start, hospital.end)
+    assert result.settings["runs"] == 100 and result.settings["seed"] == 42 and result.settings["target_saving"] == 1
+
+
+@pytest.mark.parametrize(
+    "tool, order",
+    [
+        (ht.occupancy, ["table", "start", "end", "group", "freq", "period_start"]),
+        (ht.forecast, ["table", "when", "value", "how", "freq", "horizon", "level", "methods", "holidays", "under_cost",
+                       "name", "period_start", "period_end"]),
+        (ht.beds, ["table", "start", "end", "group", "split", "horizon", "start_from", "cover", "scenarios", "refits",
+                   "runs", "seed", "period_start", "period_end", "target_saving"]),
+        (ht.compare, ["table", "outcome", "group", "reference", "adjust", "level", "resamples", "seed"]),
+    ],
+)
+def test_a_new_argument_only_ever_goes_at_the_end(tool, order):
+    # add to the end of these lists, never the middle: anything else silently changes what existing calls mean
+    import inspect
+
+    assert list(inspect.signature(tool).parameters)[: len(order)] == order
+
+
+def test_compare_records_the_resamples_each_figure_really_used(hospital):
+    spells = hospital.spells.dropna(subset=["discharged"]).copy()
+    spells["nights"] = (spells["discharged"].dt.normalize() - spells["admitted"].dt.normalize()).dt.days
+    result = ht.compare(spells, outcome="nights", group="ward_group", adjust=["admission_method"], resamples=2000)
+    assert result.settings["resamples"] == 2000
+    assert result.settings["resamples used for means and medians"] == 2000
+    assert result.settings["resamples used for adjusted differences"] == 500
+    assert any("redrawing the data 500 times" in line for line in result.assumptions)
+    plain = ht.compare(spells, outcome="nights", group="ward_group", resamples=300)
+    assert "resamples used for adjusted differences" not in plain.settings
+
+
+def test_a_holiday_calendar_of_your_own_is_recorded_date_by_date(hospital, tmp_path):
+    own = {"closure": ["2026-08-31", "2026-05-25"], "audit day": [pd.Timestamp("2026-03-02")]}
+    result = ht.forecast(hospital.spells, when="admitted", horizon=14, methods=["recent average"], holidays=own,
+                         period_end=hospital.end)
+    assert result.settings["holiday dates: closure"] == "2026-05-25, 2026-08-31"
+    assert result.settings["holiday dates: audit day"] == "2026-03-02"
+    pytest.importorskip("openpyxl")
+    result.to_excel(tmp_path / "forecast.xlsx")
+    saved = pd.read_excel(tmp_path / "forecast.xlsx", sheet_name="Parameters").set_index("setting")["value"]
+    assert saved["holiday dates: closure"] == "2026-05-25, 2026-08-31"
+    named = ht.forecast(hospital.spells, when="admitted", horizon=14, methods=["recent average"], holidays="england",
+                        period_end=hospital.end)
+    assert named.settings["holidays"] == "england" and not [k for k in named.settings if k.startswith("holiday dates")]
+
+
+@pytest.mark.parametrize("nothing", [[], (), set()])
+def test_a_scenario_for_no_groups_is_refused(nothing):
+    # an empty list was documented as "all groups" and quietly changed nothing
+    with pytest.raises(ValueError, match="groups is empty"):
+        ht.Scenario("for nobody", stay=0.9, groups=nothing)

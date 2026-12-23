@@ -89,6 +89,11 @@ class Scenario:
                 raise ValueError("the long_stay share must be between 0 and 1")
         if self.groups is not None:
             groups = (self.groups,) if isinstance(self.groups, str) else tuple(str(g) for g in self.groups)
+            if not groups:
+                raise ValueError(
+                    "groups is empty, so the change would apply to nothing. Name the groups it applies to, "
+                    "or leave groups out to apply it to all of them"
+                )
             object.__setattr__(self, "groups", groups)
         for label in ("starts", "ends"):
             if getattr(self, label) is not None:
