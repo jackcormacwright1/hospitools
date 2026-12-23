@@ -124,3 +124,46 @@ def test_compare_reads_yes_no_text_and_does_not_mistake_two_numbers_for_a_share(
     all_no = ht.compare(table.assign(flag="N"), "flag", "ward").to_frame().iloc[0]
     assert all_no["group value"] == 0 and all_no["reference value"] == 0
     assert set(ht.compare(table, "nights", "ward", resamples=200).to_frame()["measure"]) == {"mean", "median"}
+
+
+def test_compare_reads_numbers_stored_as_text():
+    # 0.1.1 rejected these; a CSV read without types looks exactly like this
+    rng = np.random.default_rng(0)
+    nights = rng.integers(1, 9, 300)
+    table = pd.DataFrame({"ward": np.repeat(["A", "B"], 150), "as_numbers": nights, "as_text": nights.astype(str)})
+    from_text = ht.compare(table, "as_text", "ward", resamples=200).to_frame()
+    from_numbers = ht.compare(table, "as_numbers", "ward", resamples=200).to_frame()
+    assert set(from_text["measure"]) == {"mean", "median"}
+    assert from_text.equals(from_numbers)
+    padded = table.assign(as_text=" " + table["as_text"] + " ")
+    padded.loc[::10, "as_text"] = "  "  # blank cells are missing, not text
+    result = ht.compare(padded, "as_text", "ward", resamples=200)
+    assert result.details["groups"]["rows"].sum() == 270
+    assert any("30 rows with something missing" in line for line in result.assumptions)
+    zero_one = ht.compare(table.assign(flag=(nights > 4).astype(int).astype(str)), "flag", "ward").to_frame()
+    assert zero_one["measure"].tolist() == ["share"]
+    with pytest.raises(ht.ColumnError, match="neither yes/no nor numbers"):
+        ht.compare(table.assign(as_text=np.where(nights > 6, "many", table["as_text"])), "as_text", "ward")
+
+
+def test_forecast_does_not_claim_a_backtest_it_did_not_run():
+    days = pd.date_range("2026-01-05", periods=40, freq="D")
+    short = ht.forecast(pd.DataFrame({"day": days, "value": 20.0 + np.arange(40) % 7}), when="day", value="value")
+    about_interval = [line for line in short.assumptions if "interval" in line and "held at zero" not in line]
+    assert len(about_interval) == 1
+    assert "too little history for a backtest" in about_interval[0] and "likely too narrow" in about_interval[0]
+    assert not any("in the backtest" in line for line in short.assumptions)
+    days = pd.date_range("2026-01-05", periods=200, freq="D")
+    enough = ht.forecast(pd.DataFrame({"day": days, "value": 20.0 + np.arange(200) % 7}), when="day", value="value")
+    assert any("missed in the backtest" in line for line in enough.assumptions)
+
+
+def test_blank_flag_cells_count_as_no(hospital):
+    flags, empty = as_flags(pd.Series(["Y", "", "   ", None, "N", " y "]), "flag")
+    assert flags.tolist() == [True, False, False, False, False, True] and empty == 3
+    spells = hospital.spells
+    short = (spells["discharged"] - spells["admitted"]) < pd.Timedelta(days=1.5)
+    blanks = run_beds(hospital, spells.assign(flag=short.map({True: "Y", False: ""})), scenarios=[ht.Scenario("d", divert={"flag": 1.0})])
+    as_bool = run_beds(hospital, spells.assign(flag=short), scenarios=[ht.Scenario("d", divert={"flag": 1.0})])
+    assert blanks.details["scenarios"].equals(as_bool.details["scenarios"])
+    assert any("treated as not flagged" in line for line in blanks.assumptions)

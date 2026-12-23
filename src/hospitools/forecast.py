@@ -638,11 +638,18 @@ def forecast(
         )
     else:
         assumptions.append("Holidays are not modelled: pass holidays='england' or your own dates if they matter.")
-    assumptions.append(
-        f"The {level:.0%} interval is set from how far the method missed in the backtest, "
-        + ("and widens with distance because the misses did." if widens else "and is the same width at every step: "
-           "the misses did not grow with distance.")
-    )
+    if folds:
+        assumptions.append(
+            f"The {level:.0%} interval is set from how far the method missed in the backtest, "
+            + ("and widens with distance because the misses did." if widens else "and is the same width at every step: "
+               "the misses did not grow with distance.")
+        )
+    else:
+        assumptions.append(
+            f"There was too little history for a backtest, so the {level:.0%} interval is set from how far the method "
+            f"missed one {unit} ahead on the history itself. That is a rough guide and likely too narrow, "
+            f"more so the further ahead you look."
+        )
     if best is not None and best != method:
         assumptions.append(
             f"{best} did best in the backtest, but by less than {_CLEAR_MARGIN:.0%}, which is within noise, "

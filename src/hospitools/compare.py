@@ -156,6 +156,13 @@ def compare(
     adjust = [adjust] if isinstance(adjust, str) else list(adjust or [])
     data = resolve_columns(table, ["outcome", "group", *adjust], {"outcome": outcome, "group": group} | {a: a for a in adjust})
     before = len(data)
+    if not pd.api.types.is_numeric_dtype(data["outcome"]) and not pd.api.types.is_bool_dtype(data["outcome"]):
+        # text read from a file: a blank cell is missing, and numbers may have arrived as text
+        text = data["outcome"].astype("string").str.strip()
+        data["outcome"] = data["outcome"].where(text != "")
+        as_numbers = pd.to_numeric(text.where(text != ""), errors="coerce")
+        if as_numbers.notna().sum() == data["outcome"].notna().sum() and as_numbers.notna().any():
+            data["outcome"] = as_numbers.astype(float)
     data = data.dropna()
     dropped = before - len(data)
     if data.empty:

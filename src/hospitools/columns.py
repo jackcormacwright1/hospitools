@@ -83,8 +83,9 @@ def as_flags(values: pd.Series, name: str) -> tuple[pd.Series, int]:
     """Read a yes/no column as true/false, and count how many values were empty.
 
     Accepts real booleans, 1 and 0, and the words Y/N, yes/no, true/false in
-    any case. An empty value counts as no. Anything else is an error, because
-    guessing would silently flag the wrong patients.
+    any case. An empty value (missing, blank or only spaces) counts as no.
+    Anything else is an error, because guessing would silently flag the wrong
+    patients.
     """
     empty = values.isna()
     if pd.api.types.is_bool_dtype(values):
@@ -95,6 +96,7 @@ def as_flags(values: pd.Series, name: str) -> tuple[pd.Series, int]:
             raise ColumnError(f"column {name!r} should be yes/no but has other numbers, such as {values[odd].iloc[0]!r}")
         return (values == 1).fillna(False).astype(bool), int(empty.sum())
     words = values.astype("string").str.strip().str.lower()
+    empty = empty | (words == "")  # a blank cell in a spreadsheet is empty too, not an unknown word
     odd = ~words.isin(_YES | _NO) & ~empty
     if odd.any():
         raise ColumnError(
