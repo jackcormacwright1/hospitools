@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.2 (not yet released)
+
+- **`compare`: numbers stored as text work again.** A column such as
+  `"1", "2", "3"`, as read from a CSV, was rejected in 0.1.1. It is read as
+  numbers, and blank cells count as missing.
+- **`forecast`: the interval is described honestly when there was no
+  backtest.** With too little history the assumptions still said the interval
+  came from the backtest. They now say where it came from and that it is
+  likely too narrow.
+- **Yes/no columns: blank cells count as no.** Empty strings and cells holding
+  only spaces were rejected, though the documentation said empty counts as no.
+
 ## 0.1.1
 
 Fixes for five problems found by an independent review of 0.1.0. Anyone using

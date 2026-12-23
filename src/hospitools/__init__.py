@@ -9,7 +9,7 @@ from hospitools.forecast import forecast
 from hospitools.occupancy import occupancy
 from hospitools.results import Check, Result
 
-__version__ = "0.1.1"
+__version__ = "0.1.2.dev0"
 
 __all__ = [
     "Check",
