@@ -2,9 +2,14 @@
 
 Analysis and simulation tools for hospital operations, in Python.
 
-**Status: early development.** The foundations are in place: flexible column
-mapping, a shared result object, a synthetic hospital to test against, and three
-tools so far (bed occupancy, forecasting and a bed simulator). The interface may still change.
+Give it your own table, say which columns to use, and get an answer with its
+assumptions and checks attached. Four tools so far: bed occupancy, forecasting,
+a bed simulator and group comparison.
+
+**Status: alpha (0.1).** The tools work and are tested against a synthetic
+hospital whose true numbers are known. The interface may still change.
+
+A worked tour is in [examples/first_look.ipynb](examples/first_look.ipynb).
 
 ## Quick start
 
@@ -19,7 +24,7 @@ result.summary()           # the same, as a table
 result.to_frame()          # the full output, ready to export
 result.assumptions         # what the tool assumed, in plain words
 result.diagnostics()       # what it checked, and whether each check passed
-result.plot()              # the standard chart (needs matplotlib)
+result.plot()              # the standard chart
 ```
 
 Every tool returns the same kind of result object, so you read every answer the
@@ -32,6 +37,7 @@ same way.
 | `ht.occupancy` | How many beds were occupied, hour by hour or day by day? |
 | `ht.forecast` | How many admissions, attendances or referrals should we expect next? |
 | `ht.beds` | How many beds do we need, and what would change that? |
+| `ht.compare` | Is this group different from that one, and by how much? |
 
 ### Forecasting
 
@@ -119,6 +125,27 @@ beds** (enough on 95%) as whole numbers.
 - `refits=30` refits the model to reshuffled copies of the data to show how
   far the bed numbers could move. It is slower, and worth it before a decision.
 
+### Comparing groups
+
+```python
+import hospitools as ht
+
+hospital = ht.synthetic.make_hospital(seed=1)
+spells = hospital.spells.dropna(subset=["discharged"])
+spells = spells.assign(days=ht.length_of_stay(spells, "admitted", "discharged"))
+
+result = ht.compare(spells, outcome="days", group="ward_group", reference="Medical")
+print(result)
+result.to_frame()      # each difference with its range
+```
+
+The answer is a size and a range ("4.8 days longer, somewhere between 4.5 and
+5.2"), never a bare p-value. Numbers are compared by mean and median, with
+ranges that make no assumption about the shape of the data, so skewed amounts
+such as lengths of stay are safe. Yes/no columns are compared as shares.
+`adjust=["age", "admission_method"]` gives both groups the same mix of patients
+first, so a difference that is only casemix disappears.
+
 ## Charts
 
 Every result draws its own chart with `result.plot()`.
@@ -187,19 +214,20 @@ Nothing in it is real patient data.
 
 ## Planned
 
-Analysers (forecasting, association, classification, group comparison,
-time-to-event) and simulators (beds, emergency department, theatre sessions,
-waiting lists, clinics), all built on these foundations.
+Simulators for the emergency department, theatre sessions, waiting lists and
+clinics, and analysers for time-to-event and association. The plans are in
+[dev/](dev/README.md), and changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Install
 
 ```
-pip install hospitools            # core
-pip install "hospitools[plot]"    # with charts
+pip install hospitools                   # the tools (needs only numpy and pandas)
+pip install "hospitools[plot]"           # with still charts (matplotlib)
+pip install "hospitools[interactive]"    # with interactive charts (plotly)
+pip install "hospitools[forecast]"       # with the gradient boosting and Prophet forecast methods
 ```
 
-The version on PyPI is the first release (column mapping only). To use what is
-described above before the next release, install from this repository:
+For the newest code between releases:
 
 ```
 pip install "git+https://github.com/jackcormacwright1/hospitools"

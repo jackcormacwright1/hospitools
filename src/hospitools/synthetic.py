@@ -136,6 +136,15 @@ def make_hospital(
     run_in_days
         How long before ``start`` generation begins, so that the hospital is
         full on day one. ``0`` gives a hospital that opens empty.
+
+    Examples
+    --------
+    >>> import hospitools as ht
+    >>> hospital = ht.synthetic.make_hospital(seed=1, days=30, scale=0.2)
+    >>> list(hospital.spells.columns)
+    ['spell_id', 'patient_id', 'admitted', 'discharged', 'admission_method', 'ward_group', 'age', 'attendance_id']
+    >>> hospital.truth["ed_mean_daily_attendances"]
+    60.0
     """
     if days < 1:
         raise ValueError("days must be at least 1")

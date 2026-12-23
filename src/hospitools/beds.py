@@ -324,7 +324,9 @@ def _simulate(model: _Model, scenario: Scenario, horizon, runs, seed, start_from
             mean = mean * paths[stream.kind]
         counts = rng.poisson(mean)
         run, day = np.divmod(np.repeat(np.arange(runs * days), counts.ravel()), days)
-        index = rng.choice(len(stream.pool.nights), size=len(run), p=stream.pool.weights)
+        # pick a stay for each admission in proportion to its weight (quicker than numpy's weighted choice)
+        ladder = np.cumsum(stream.pool.weights)
+        index = np.minimum(np.searchsorted(ladder, rng.random(len(run), dtype=np.float32) * ladder[-1], side="right"), len(ladder) - 1)
         stays = _sample(stream.pool, index, scenario, applies, rng)
         if start_from == "current" and len(stream.in_hospital):
             # patients already in a bed: draw a whole stay at least as long as theirs so far, and keep what is left
@@ -373,19 +375,20 @@ def _resample(data, begin, finish, rng, reach=4):
     inside = data[data["day"] >= begin]
     week = ((inside["day"] - begin).dt.days // 7).to_numpy()
     weeks = int(np.ceil((finish - begin).days / 7))
-    whole = (finish - begin).days // 7
-    parts = []
-    for k in range(weeks):
-        source = int(np.clip(k + rng.integers(-reach, reach + 1), 0, max(whole - 1, 0)))
-        rows = inside[week == source].copy()
-        shift = pd.Timedelta(days=7 * (k - source))
-        rows["day"] = rows["day"] + shift
-        # a stay moved later can no longer be seen finishing after the data end
-        over = rows["day"] + pd.to_timedelta(rows["nights"], unit="D") > finish
-        rows.loc[over, "nights"] = (finish - rows.loc[over, "day"]).dt.days
-        rows.loc[over, "finished"] = False
-        parts.append(rows[(rows["day"] >= begin) & (rows["day"] < finish)])
-    return pd.concat([data[data["day"] < begin], *parts], ignore_index=True)
+    whole = max((finish - begin).days // 7, 1)
+    source = np.clip(np.arange(weeks) + rng.integers(-reach, reach + 1, size=weeks), 0, whole - 1)
+    order = np.argsort(week, kind="stable")
+    edges = np.searchsorted(week[order], np.arange(weeks + 1))
+    rows = np.concatenate([order[edges[k] : edges[k + 1]] for k in source])
+    moved = np.repeat(7 * (np.arange(weeks) - source), edges[source + 1] - edges[source])
+    copy = inside.iloc[rows].copy()
+    copy["day"] = copy["day"] + pd.to_timedelta(moved, unit="D")
+    # a stay moved later can no longer be seen finishing after the data end
+    over = (copy["day"] + pd.to_timedelta(copy["nights"], unit="D") > finish).to_numpy()
+    copy["nights"] = np.where(over, (finish - copy["day"]).dt.days, copy["nights"])
+    copy["finished"] = copy["finished"].to_numpy() & ~over
+    copy = copy[(copy["day"] >= begin) & (copy["day"] < finish)]
+    return pd.concat([data[data["day"] < begin], copy], ignore_index=True)
 
 
 def _plot(result: Result) -> Chart:
@@ -458,6 +461,21 @@ def beds(
     period_start, period_end
         The span the table covers. ``period_end`` is exclusive and is when
         the extract was taken: anyone not discharged by then is still in.
+
+    Examples
+    --------
+    >>> import hospitools as ht
+    >>> hospital = ht.synthetic.make_hospital(seed=1, days=200, scale=0.3)
+    >>> result = ht.beds(hospital.spells, group="ward_group", split="admission_method",
+    ...                  period_start=hospital.start, period_end=hospital.end, runs=50,
+    ...                  scenarios=[ht.Scenario("stays 10% shorter", stay=0.9)])
+    >>> beds_by_group = result.details["beds"]
+    >>> beds_saved = result.details["scenarios"]
+
+    For the next four weeks, starting from the patients in hospital now:
+
+    >>> result = ht.beds(hospital.spells, split="admission_method", start_from="current", horizon=28,
+    ...                  period_start=hospital.start, period_end=hospital.end, runs=50)
     """
     if start_from not in ("steady", "current"):
         raise ValueError("start_from must be 'steady' or 'current'")
@@ -572,7 +590,7 @@ def beds(
         peaks = []
         for kind, (a, b) in model.waves.items():
             peak = pd.Timestamp(2001, 1, 1) + pd.Timedelta(days=int(round((np.arctan2(b, a) / (2 * np.pi) * 365.25) % 365.25)) - 1)
-            peaks.append(f"{kind + ': ' if split else ''}{np.hypot(a, b):.0%} above average around {peak:%-d %B}")
+            peaks.append(f"{kind + ': ' if split else ''}{np.hypot(a, b):.0%} above average around {peak.day} {peak:%B}")
         assumptions.append("Seasonal wave in admissions: " + "; ".join(peaks) + ".")
     surging = {kind: sd for kind, (_, sd) in model.surges.items() if sd > 0}
     if surging:

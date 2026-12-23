@@ -1,13 +1,11 @@
 # Refinements to existing tools
 
 Each item says what is wrong or missing, why it matters, and what to do.
-"Before 0.1" marks what should not ship as it is.
 
 ## forecast
 
 | Item | Why it matters | What to do |
 |---|---|---|
-| **Before 0.1:** choosing between close methods is noise | A method that wins by 1% is not better. In testing, boosting beat regression on cost by 24.75 to 25.01 | Prefer the simpler method unless another beats it by a clear margin (say 3%), and say so in the result |
 | Christmas from two or three examples is rough | Estimated at -14% when the truth was -20% | Shrink a holiday's effect towards the all-holiday average when it has fewer than four examples |
 | One effect for every bank holiday | Easter Monday and August bank holiday may differ | Allow named holidays in the England preset to be grouped by the user; keep one effect as the default |
 | Days around a holiday | The days after Christmas and a bank holiday Tuesday behave differently too | Optional window: `holiday_window=(1, 1)` adds before and after effects |
@@ -24,8 +22,7 @@ Each item says what is wrong or missing, why it matters, and what to do.
 
 | Item | Why it matters | What to do |
 |---|---|---|
-| **Before 0.1:** chart legend covers the lines | First thing a user sees | Put the legend above the plot in the matplotlib renderer, as plotly already does |
-| **Before 0.1:** refits are slow | 30 refits take about a minute | Resample week indices with numpy instead of copying data frames; reuse the fitted pools where a week is unchanged |
+| Refits are still slow | 30 refits take about 30 seconds at full hospital size; the simulation itself is the cost | Simulate refits with fewer runs and a shorter warm-up, or in parallel |
 | Midnight census only | Daytime peak is what breaks a ward | Simulate admission and discharge hours from the data and report the peak hour as well |
 | Seasonality is one smooth wave | Elective activity follows months and holidays, not a wave | Monthly factors for a split marked elective; no elective admissions on bank holidays |
 | Unlimited beds | A full hospital queues patients; demand is not what is recorded | Optional `capacity=`: admissions wait or are diverted when full, and the result reports waits |
@@ -68,4 +65,4 @@ Each item says what is wrong or missing, why it matters, and what to do.
 - Type hints checked with a type checker in CI
 - A linter and formatter in CI (ruff)
 - Test on the oldest supported pandas and numpy as well as the newest
-- A changelog file, updated in every pull request
+- The example notebook run in CI, so it cannot go stale
