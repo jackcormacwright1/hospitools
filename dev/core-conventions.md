@@ -145,6 +145,9 @@ Rules:
 - Every refit is simulated on the same random numbers, and compared with the original data simulated the same way. A range is the answer plus the spread of those differences. This cancels most simulation noise, not all of it.
 - A range is reported as computed. If the answer lies outside it, that is flagged, not hidden.
 - A range says how many refits it rests on. Twenty is a first look; a hundred before relying on it; several hundred for a formal report.
+- A range says how settled it is: worked out again from each half of the refits, how far do its ends move?
+- What a scenario changes has a range of its own, from simulating each refit with and without it on the same random numbers. It is never the gap between two separate ranges.
+- A range for a scenario assumes the scenario does what it says. Whether it would is a question about the intervention, not the data.
 
 Today (0.2): `beds` does this, with refits on by default (20). The shape
 every simulator should return is `details["ranges"]`: one row per group, with
@@ -160,7 +163,9 @@ with a headline, a tidy table, assumptions, checks, detail tables and a chart.
 Two additions the conventions above imply:
 
 - **Column names in result tables are fixed words:** `time`, `group`, `mean`, `low`, `median`, `high`. A tool that needs another states why.
-- **A result can be the input to another tool.** `forecast` output passed to `beds` as its arrivals is the first case (0.8). For that, a result needs to carry its period and step, not only a table.
+- **A result can be the input to another tool.** `forecast` output passed to `beds` as its arrivals is the first case (0.9). For that, a result needs to carry its period and step, not only a table.
+- **A result records how it was made.** Since 0.3 every result has `.settings` (`_core.record_settings`): version, time, arguments and columns used, as plain values. The period is among them, which is most of what linking needs.
+- **No stand-in is shown as a finding.** Where a tool has no estimate, the table is empty and another column says why.
 
 ## Still open
 

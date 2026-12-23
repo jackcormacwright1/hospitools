@@ -20,7 +20,9 @@ def test_a_result_is_saved_with_everything_it_rests_on(hospital, tmp_path):
     )
     path = result.to_excel(tmp_path / "beds.xlsx")
     sheets = pd.read_excel(path, sheet_name=None)
-    assert list(sheets) == ["Summary", "Results", "Assumptions", "Checks", "Beds", "Streams", "Scenarios", "Ranges"]
+    assert list(sheets) == [
+        "Summary", "Results", "Assumptions", "Checks", "Parameters", "Beds", "Streams", "Scenarios", "Scenario definitions", "Ranges",
+    ]
     summary = sheets["Summary"].set_index("item")["value"]
     assert summary["tool"] == "beds"
     assert summary["core beds (enough on 85% of nights)"] == result.headline["core beds (enough on 85% of nights)"]
@@ -31,6 +33,17 @@ def test_a_result_is_saved_with_everything_it_rests_on(hospital, tmp_path):
     assert sheets["Assumptions"]["assumption"].tolist() == result.assumptions
     assert sheets["Checks"]["check"].tolist() == result.diagnostics()["check"].tolist()
     assert sheets["Scenarios"]["scenario"].tolist() == result.details["scenarios"]["scenario"].tolist()
+    # someone handed only the workbook can see what was run, and what each scenario was
+    parameters = sheets["Parameters"].set_index("setting")["value"]
+    assert parameters["hospitools version"] == ht.__version__ and parameters["tool"] == "beds"
+    assert parameters["column used as start"] == "admitted" and parameters["column used as split"] == "admission_method"
+    assert (parameters["runs"], parameters["refits"], parameters["seed"], parameters["horizon"]) == (30, 3, 0, 365)
+    assert parameters["cover"] == "0.85, 0.95" and parameters["scenarios"] == "stays 10% shorter"
+    assert pd.Timestamp(parameters["period_end"]) == hospital.end
+    assert abs(pd.Timestamp(parameters["run at"]) - pd.Timestamp.now()) < pd.Timedelta(minutes=10)
+    definition = sheets["Scenario definitions"].iloc[0]
+    assert definition["scenario"] == "stays 10% shorter" and definition["stays multiplied by"] == 0.9
+    assert definition["groups"] == "all" and definition["starts"] == "from the beginning"
     book = openpyxl.load_workbook(path)
     assert book["Results"].freeze_panes == "A2" and book["Results"]["A1"].font.bold
     assert book["Assumptions"].column_dimensions["A"].width == 100  # long sentences are wrapped, not run off the page
@@ -47,7 +60,7 @@ def test_every_tool_can_be_saved(hospital, tmp_path):
         sheets = pd.read_excel(result.to_excel(tmp_path / f"{name}.xlsx"), sheet_name=None)
         assert {"Summary", "Results", "Assumptions", "Checks"} <= set(sheets)
         assert len(sheets["Results"]) == len(result.to_frame())
-        assert len(sheets) == 4 + len(result.details)
+        assert len(sheets) == 5 + len(result.details)
     saved = pd.read_excel(tmp_path / "occupancy.xlsx", sheet_name="Summary").set_index("item")["value"]
     assert pd.Timestamp(saved["peak time"]) == results["occupancy"].headline["peak time"]
     # saving again replaces the file

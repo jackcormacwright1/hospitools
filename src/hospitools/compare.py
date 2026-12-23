@@ -316,4 +316,10 @@ def compare(
     copied = copied_rows_check(table, 2 + len(adjust))
     if copied:
         checks.append(copied)
-    return Result("compare", headline, out, assumptions, checks, details={"groups": summary}, _plotter=_plot)
+    from hospitools._core import record_settings
+
+    settings = record_settings(
+        "compare", table, {"outcome": outcome, "group": group, "adjustment": ", ".join(adjust)},
+        reference=str(reference), level=level, resamples=resamples, resamples_used=resamples_used, seed=seed,
+    )
+    return Result("compare", headline, out, assumptions, checks, details={"groups": summary}, settings=settings, _plotter=_plot)

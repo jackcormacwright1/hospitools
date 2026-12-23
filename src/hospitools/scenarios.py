@@ -163,6 +163,33 @@ def _baseline() -> Scenario:
 BASELINE = _baseline()
 
 
+def describe(scenarios) -> pd.DataFrame:
+    """What each scenario consists of, one row per change, so that a result can be read without the code that made it."""
+    rows = []
+    for scenario in scenarios:
+        for part in scenario.parts:
+            threshold, target, share = part.long_stay or (None, None, None)
+            diverted = sorted(part.divert.items()) or [(None, None)]
+            for column, divert_share in diverted:
+                rows.append(
+                    {
+                        "scenario": scenario.name,
+                        "change": part.name,
+                        "admissions multiplied by": part.admissions,
+                        "stays multiplied by": part.stay,
+                        "not admitted if yes in": column,
+                        "share not admitted": divert_share,
+                        "long stays of at least (nights)": threshold,
+                        "cut to (nights)": target,
+                        "share of long stays cut": share,
+                        "groups": ", ".join(part.groups) if part.groups else "all",
+                        "starts": part.starts.strftime("%Y-%m-%d") if part.starts is not None else "from the beginning",
+                        "ends": part.ends.strftime("%Y-%m-%d") if part.ends is not None else "for good",
+                    }
+                )
+    return pd.DataFrame(rows)
+
+
 def check_scenarios(scenarios, tool: str, supports: set[str], groups=None) -> list[Scenario]:
     """Check a list of scenarios against what one simulator can do, refusing by name anything it cannot."""
     scenarios = list(scenarios)

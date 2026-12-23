@@ -44,6 +44,10 @@ class Result:
     details
         Extra tables some tools provide, by name (for example a forecaster's
         comparison of the models it tried).
+    settings
+        How the result was produced: the package version, when it was run,
+        every argument the tool was given, and which of the caller's columns
+        were used. Enough for someone else to see what was run and repeat it.
     """
 
     tool: str
@@ -52,6 +56,7 @@ class Result:
     assumptions: list[str] = field(default_factory=list)
     checks: list[Check] = field(default_factory=list)
     details: dict[str, pd.DataFrame] = field(default_factory=dict, repr=False)
+    settings: dict[str, Any] = field(default_factory=dict, repr=False)
     _plotter: Callable[..., Any] | None = field(default=None, repr=False)
 
     def summary(self) -> pd.DataFrame:
@@ -124,7 +129,11 @@ class Result:
         - **Results**: the full table, as ``.to_frame()``.
         - **Assumptions**: what the tool assumed, one per row.
         - **Checks**: what was checked, whether it passed, and what to do if not.
-        - one sheet for each table in ``.details``.
+        - **Parameters**: how the result was produced (package version, when,
+          every argument, which of your columns were used), so that someone
+          handed the workbook can see what was run without asking.
+        - one sheet for each table in ``.details``. For ``beds`` that includes
+          what each scenario consisted of.
 
         Needs openpyxl: ``pip install "hospitools[excel]"``. Returns the path.
 
@@ -163,6 +172,10 @@ class Result:
         )
         assumptions = pd.DataFrame({"assumption": list(self.assumptions)})
         sheets = {"Summary": summary, "Results": self.table, "Assumptions": assumptions, "Checks": self.diagnostics()}
+        if self.settings:
+            sheets["Parameters"] = pd.DataFrame(
+                [(key, plain(value)) for key, value in self.settings.items()], columns=["setting", "value"]
+            )
         for name, table in self.details.items():
             title = "".join(c for c in str(name) if c not in "[]:*?/\\")[:31].strip() or "Detail"
             title = title[0].upper() + title[1:]
