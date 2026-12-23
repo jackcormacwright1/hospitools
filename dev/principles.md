@@ -11,7 +11,10 @@
 7. **Reports honestly.** Whole beds, not 3.95 of one. Ranges that reflect what the data cannot tell us, not only simulation noise. No claim of a difference that is inside the noise.
 8. **Never gives a silent wrong answer.** For any input a tool does one of three things: gives the right answer, fails a named check, or refuses with an error that names the problem. It never guesses (a date format, what "N" means, which rows to drop) without saying so. Every awkward input found is kept as a test in `tests/test_awkward_tables.py`.
 9. **Gives the same answer for the same data.** Row order, index labels and how dates or categories are stored must not change a result.
-10. **Stays light.** numpy and pandas in the base install. Anything heavier is an optional extra with a clear message when it is missing.
+10. **Names carry no meaning.** What a scenario, a column or a group is called must never change a number. Callers' column names are kept apart from the names tools use internally.
+11. **Randomness is partitioned.** Each source of chance (arrivals, lengths of stay, patients already present, each scenario change) has its own stream of random numbers, so that changing one thing cannot disturb the draws of another. Every scenario and every refit is compared on the same random numbers.
+12. **What is observed is not resampled.** Uncertainty is estimated for what was estimated (rates, lengths of stay), never for what is known (who is in hospital today).
+13. **Stays light.** numpy and pandas in the base install. Anything heavier is an optional extra with a clear message when it is missing.
 
 ## Words
 

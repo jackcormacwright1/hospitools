@@ -141,6 +141,9 @@ Rules:
 - Every simulator takes `refits=` and returns `details["ranges"]` in the same shape.
 - A headline number from a simulator is followed by its range whenever refits were run, and by a plain statement that none was when they were not.
 - Refits resample whole blocks of time (weeks), not single rows, so that busy spells stay together.
+- Refits change only what was estimated. Anything observed (the patients present at the start) is identical in every refit.
+- Every refit is simulated on the same random numbers, so that a range shows what the data cannot tell us and not simulation noise.
+- A range says how many refits it rests on. Twenty is a first look; a hundred before relying on it; several hundred for a formal report.
 
 Today (0.2): `beds` does this, with refits on by default (20). The shape
 every simulator should return is `details["ranges"]`: one row per group, with

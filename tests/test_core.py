@@ -52,7 +52,8 @@ def test_intervals_apply_the_shared_rules_once():
     assert read.undated == 1 and len(read.data) == 3
     assert read.data["end"].isna().tolist() == [False, True, False]  # a blank end is an open interval
     assert read.data["group"].tolist() == ["A", "(missing)", "B"] and read.missing_streams == {"group": 1}
-    assert read.data["Flag"].tolist() == [True, False, False] and read.empty_flags == {"Flag": 1}
+    assert read.data["flag:Flag"].tolist() == [True, False, False] and read.empty_flags == {"Flag": 1}
+    assert "Flag" not in read.data.columns  # a caller's column never sits under its own name, where it could collide
     assert read.data["value"].tolist() == [1.0, 2.0, 3.0]
     assert (read.period_start, read.period_end) == (pd.Timestamp("2026-01-05"), pd.Timestamp("2026-01-10"))
     assert read.columns_used == 5 and "split" not in read.data.columns

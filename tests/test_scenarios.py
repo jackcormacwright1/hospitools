@@ -40,7 +40,8 @@ def test_scenarios_can_be_combined_and_the_order_does_not_matter(hospital):
     shorter = ht.Scenario("shorter", stay=0.9, groups="Elderly care")
     one_way = ht.Scenario.combine("both", growth, shorter)
     other_way = ht.Scenario.combine("both", shorter, growth)
-    assert [part.name for part in one_way.parts] == [part.name for part in other_way.parts] == ["growth", "shorter"]
+    assert [part.name for part in one_way.parts] == [part.name for part in other_way.parts]
+    assert {part.name for part in one_way.parts} == {"growth", "shorter"}
     first = compare(hospital, [growth, shorter, one_way])
     second = compare(hospital, [other_way])
     assert first.loc["both"].equals(second.loc["both"])

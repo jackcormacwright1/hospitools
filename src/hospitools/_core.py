@@ -28,6 +28,11 @@ HOUR = pd.Timedelta(hours=1)
 WEEK = pd.Timedelta(days=7)
 
 
+def flag_column(name: str) -> str:
+    """The name a caller's yes/no column is held under inside a tool."""
+    return f"flag:{name}"
+
+
 def to_step(freq) -> pd.Timedelta:
     """A fixed length of time from a frequency such as ``"D"``, ``"h"`` or ``"15min"``."""
     try:
@@ -70,7 +75,8 @@ class Intervals:
 
     ``data`` has a ``start`` column, an ``end`` column when the table has one
     (empty where the interval is still open), one text column per stream, one
-    true/false column per flag, and any value columns asked for.
+    true/false column per flag (named by ``flag_column``, so that it cannot
+    collide with anything else), and any value columns asked for.
     """
 
     data: pd.DataFrame
@@ -119,8 +125,10 @@ def read_intervals(
     streams = {role: column for role, column in (streams or {}).items() if column}
     values = {role: column for role, column in (values or {}).items() if column}
     flags = list(flags)
-    roles = ["start"] + (["end"] if end else []) + list(streams) + flags + list(values)
-    mapping = {"start": start} | ({"end": end} if end else {}) | streams | {f: f for f in flags} | values
+    # a caller's own column names are kept apart from the names used here, so a flag called "finished" or
+    # "start" cannot land on top of a column a tool works with
+    roles = ["start"] + (["end"] if end else []) + list(streams) + [flag_column(f) for f in flags] + list(values)
+    mapping = {"start": start} | ({"end": end} if end else {}) | streams | {flag_column(f): f for f in flags} | values
     data = resolve_columns(table, roles, mapping, datetimes=["start", "end"] if end else ["start"])
     notes = list(data.attrs.get("notes", []))
     if data.empty:
@@ -144,7 +152,7 @@ def read_intervals(
     for role in streams:
         data[role], missing_streams[role] = label_groups(data[role])
     for flag in flags:
-        data[flag], empty = as_flags(data[flag], flag)
+        data[flag_column(flag)], empty = as_flags(data[flag_column(flag)], flag)
         if empty:
             empty_flags[flag] = empty
 

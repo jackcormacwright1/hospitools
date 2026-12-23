@@ -167,3 +167,136 @@ def test_blank_flag_cells_count_as_no(hospital):
     as_bool = run_beds(hospital, spells.assign(flag=short), scenarios=[ht.Scenario("d", divert={"flag": 1.0})])
     assert blanks.details["scenarios"].equals(as_bool.details["scenarios"])
     assert any("treated as not flagged" in line for line in blanks.assumptions)
+
+
+# ---- found by review of 0.2.0 ------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def thirty_night_stays():
+    """A hospital where every finished stay lasted exactly 30 nights."""
+    rng = np.random.default_rng(0)
+    days = pd.date_range("2026-01-01", periods=200, freq="D")
+    admitted = days.repeat(rng.poisson(4, size=200)) + pd.Timedelta(hours=10)
+    stays = pd.DataFrame({"admitted": admitted, "discharged": admitted + pd.Timedelta(days=30)})
+    end = pd.Timestamp("2026-07-20")
+    stays.loc[stays["discharged"] >= end, "discharged"] = pd.NaT
+    return stays, dict(period_start="2026-01-01", period_end=end, runs=60, horizon=120)
+
+
+def test_renaming_a_scenario_cannot_change_its_result(thirty_night_stays):
+    # two long-stay caps that overlap: the second used to be judged on stays the first had already cut,
+    # and which went first depended on the alphabetical order of their names
+    stays, settings = thirty_night_stays
+
+    def combined(first_name):
+        return ht.Scenario.combine("both", ht.Scenario(first_name, long_stay=(21, 14, 1.0)), ht.Scenario("B", long_stay=(28, 7, 1.0)))
+
+    results = [ht.beds(stays, refits=0, scenarios=[combined(name)], **settings).details["scenarios"] for name in ("A", "C")]
+    assert results[0].equals(results[1])
+    both = results[0].set_index("scenario")
+    # every stay is 30 nights, so both caps apply to everyone and the stricter one (7 nights) wins
+    assert both.loc["both", "mean occupied"] == pytest.approx(both.loc["baseline", "mean occupied"] * 7 / 30, rel=0.05)
+    alone = ht.beds(stays, refits=0, scenarios=[ht.Scenario("seven", long_stay=(28, 7, 1.0))], **settings).details["scenarios"].set_index("scenario")
+    assert both.loc["both", "mean occupied"] == alone.loc["seven", "mean occupied"]
+    # renaming a single scenario changes nothing either
+    one, other = (
+        ht.beds(stays, refits=0, scenarios=[ht.Scenario(name, stay=0.8, divert={"flag": 0.3})], **settings).details["scenarios"]
+        for stays in [stays.assign(flag=np.arange(len(stays)) % 2 == 0)]
+        for name in ("alpha", "omega")
+    )
+    assert one.drop(columns="scenario").equals(other.drop(columns="scenario"))
+
+
+def test_refits_do_not_change_who_is_in_hospital_today(thirty_night_stays):
+    # the patients in a bed now are known; refits used to reshuffle them away, giving ranges like 16 to 257
+    stays, settings = thirty_night_stays
+    in_hospital = int(stays["discharged"].isna().sum())
+    result = ht.beds(stays, start_from="current", refits=20, **{**settings, "horizon": 2})
+    ranges = result.details["ranges"].iloc[-1]
+    core = result.headline["core beds (enough on 85% of nights)"]
+    assert abs(core - in_hospital) <= 8
+    assert ranges["core beds low"] >= in_hospital - 10 and ranges["core beds high"] <= in_hospital + 10
+    assert ranges["core beds low"] <= core <= ranges["core beds high"]
+    assert any("are the same in every refit" in line for line in result.assumptions)
+
+
+@pytest.mark.parametrize("name", ["finished", "day", "nights", "group", "kind", "start", "end", "split", "value"])
+def test_a_flag_may_have_any_name(thirty_night_stays, name):
+    # a flag called "finished" used to overwrite the tool's own column of that name and empty the hospital
+    stays, settings = thirty_night_stays
+    nobody = ht.beds(stays.assign(**{name: False}), refits=0, scenarios=[ht.Scenario("divert", divert={name: 1.0})], **settings)
+    compared = nobody.details["scenarios"].set_index("scenario")
+    assert compared.loc["divert", "mean occupied"] == compared.loc["baseline", "mean occupied"]
+    everybody = ht.beds(stays.assign(**{name: True}), refits=0, scenarios=[ht.Scenario("divert", divert={name: 1.0})], **settings)
+    assert everybody.details["scenarios"].set_index("scenario").loc["divert", "mean occupied"] == 0
+
+
+@pytest.mark.parametrize("name", ["group", "outcome"])
+def test_an_adjustment_column_may_have_any_name(hospital, name):
+    # the same fault in compare: adjusting for a column called "group" overwrote the groups being compared
+    spells = hospital.spells
+    expected = ht.compare(spells.assign(band=spells["age"] // 20), "age", "ward_group", adjust="band", resamples=200)
+    got = ht.compare(spells.assign(**{name: spells["age"] // 20}), "age", "ward_group", adjust=name, resamples=200)
+    pd.testing.assert_frame_equal(got.to_frame(), expected.to_frame())
+
+
+def test_a_change_that_affects_nobody_changes_nothing(hospital):
+    # such a change used to use up random numbers, which shifted the draws for patients already in hospital
+    spells = hospital.spells.assign(never=False)
+    scenarios = [
+        ht.Scenario("starts next year", stay=0.5, admissions=2.0, long_stay=(2, 1, 1.0), starts=hospital.end + pd.Timedelta(days=365)),
+        ht.Scenario("nobody is eligible", divert={"never": 1.0}),
+        ht.Scenario("no stay is that long", long_stay=(5000, 1, 1.0)),
+        ht.Scenario("another ward", stay=0.5, groups="Surgical"),
+    ]
+    for start_from, horizon in (("current", 2), ("steady", 60)):
+        result = ht.beds(
+            spells, group="ward_group", split="admission_method", period_start=hospital.start, period_end=hospital.end,
+            start_from=start_from, horizon=horizon, runs=60, refits=0, scenarios=scenarios,
+        )
+        compared = result.details["scenarios"].drop(columns=["core beds saved", "escalation beds saved"])
+        base = compared[compared["scenario"] == "baseline"].drop(columns="scenario").reset_index(drop=True)
+        for name in ("starts next year", "nobody is eligible", "no stay is that long"):
+            assert compared[compared["scenario"] == name].drop(columns="scenario").reset_index(drop=True).equals(base), (start_from, name)
+        other = compared[compared["scenario"] == "another ward"].set_index("group")
+        for ward in ("Medical", "Elderly care"):  # a change to one ward leaves the others exactly as they were
+            assert other.loc[ward].drop("scenario").tolist() == base.set_index("group").loc[ward].tolist()
+        assert other.loc["Surgical", "mean occupied"] < base.set_index("group").loc["Surgical", "mean occupied"]
+
+
+def test_refits_survive_activity_bunched_into_one_week(monkeypatch):
+    # a reshuffled copy can contain no admissions at all; that used to end the whole run with a misleading error
+    days = pd.date_range("2026-03-02", periods=7, freq="D")
+    admitted = days.repeat(10) + pd.Timedelta(hours=9)
+    stays = pd.DataFrame({"admitted": admitted, "discharged": admitted + pd.Timedelta(days=3)})
+    settings = dict(period_start="2026-01-05", period_end="2026-05-25", runs=30, horizon=30)
+    plain = ht.beds(stays, refits=0, **settings)
+    ranged = ht.beds(stays, refits=20, **settings)
+    for key, value in plain.headline.items():
+        assert ranged.headline[key] == value  # the answer itself does not depend on refits
+    usable = ranged.diagnostics().set_index("check").loc["a range could be given for the bed numbers"]
+    assert usable["passed"] and "of 20 reshuffled copies" in usable["detail"]
+    # and when too few copies can be fitted, the answer is still given, with a failed check instead of a range
+    import sys
+
+    module = sys.modules["hospitools.beds"]
+    monkeypatch.setattr(module, "_resample", lambda data, begin, finish, rng: data[data["day"] < begin])
+    none_usable = ht.beds(stays, refits=20, **settings)
+    assert none_usable.headline == plain.headline and "ranges" not in none_usable.details
+    assert none_usable.diagnostics().query("not passed")["check"].tolist() == ["a range could be given for the bed numbers"]
+    assert any("only 0 of 20" in line for line in none_usable.assumptions)
+
+
+def test_refit_ranges_do_not_count_simulation_noise_as_uncertainty():
+    # identical weeks reshuffled are still identical, so the range should all but vanish (it was 99 to 107)
+    days = pd.date_range("2026-01-05", periods=140, freq="D")
+    admitted = days.repeat(20) + pd.Timedelta(hours=9)
+    nights = pd.to_timedelta(np.tile(np.arange(1, 6), len(admitted) // 5), unit="D")
+    stays = pd.DataFrame({"admitted": admitted, "discharged": admitted + nights})
+    stays.loc[stays["discharged"] >= pd.Timestamp("2026-05-25"), "discharged"] = pd.NaT
+    result = ht.beds(stays, period_start="2026-01-05", period_end="2026-05-25", horizon=120)
+    ranges = result.details["ranges"].iloc[-1]
+    assert ranges["core beds high"] - ranges["core beds low"] <= 2
+    assert ranges["core beds low"] <= result.headline["core beds (enough on 85% of nights)"] <= ranges["core beds high"]
+    assert any("Use refits=100 before relying on a range" in line for line in result.assumptions)

@@ -26,7 +26,6 @@ Each item says what is wrong or missing, why it matters, and what to do.
 | Seasonality is one smooth wave | Elective activity follows months and holidays, not a wave | Monthly factors for a split marked elective; no elective admissions on bank holidays |
 | Unlimited beds | A full hospital queues patients; demand is not what is recorded | Optional `capacity=`: admissions wait or are diverted when full, and the result reports waits |
 | Multi-year projection | The original model had it | Now expressible as dated scenarios (`starts=`); add a helper that builds a year-by-year growth scenario and reports each year |
-| A range for scenario savings | Ranges are given for the baseline only | Refit each scenario on the same copies and report the range of beds saved |
 | Changes to patients already in hospital | A dated change only affects patients admitted from that date | Apply duration changes to the remaining stay of patients in a bed on the start date |
 | Scenarios from the original model | Discharge-ready days and virtual wards are common questions | Add `ready_days=` (a column of days waiting after ready) and `early_discharge=(flag, days, share)` |
 | Discharge targets | Turns a stay reduction into a number per week | Port `discharge_targets` as a details table |
