@@ -27,5 +27,5 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install -e ".[dev]"
       - if: matrix.pandas != 'latest'
-        run: python -m pip install "pandas==${{ matrix.pandas }}" "numpy<2"
+        run: python -m pip install "pandas==${{ matrix.pandas }}" "numpy<2" "pyarrow==14.0.2"
       - run: python -m pytest
