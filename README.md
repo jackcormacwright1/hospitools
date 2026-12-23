@@ -3,8 +3,8 @@
 Analysis and simulation tools for hospital operations, in Python.
 
 **Status: early development.** The foundations are in place: flexible column
-mapping, a shared result object, a synthetic hospital to test against, and a first
-tool (bed occupancy). The interface may still change.
+mapping, a shared result object, a synthetic hospital to test against, and two
+tools so far (bed occupancy and forecasting). The interface may still change.
 
 ## Quick start
 
@@ -24,6 +24,84 @@ result.plot()              # the standard chart (needs matplotlib)
 
 Every tool returns the same kind of result object, so you read every answer the
 same way.
+
+## Tools so far
+
+| Tool | Question it answers |
+|---|---|
+| `ht.occupancy` | How many beds were occupied, hour by hour or day by day? |
+| `ht.forecast` | How many admissions, attendances or referrals should we expect next? |
+
+### Forecasting
+
+```python
+import hospitools as ht
+
+hospital = ht.synthetic.make_hospital(seed=1, days=730)
+result = ht.forecast(
+    hospital.ed_attendances,
+    when="arrived",
+    name="ED attendances",
+    holidays="england",
+    period_end=hospital.end,
+)
+
+print(result)
+result.details["backtest"]     # how each method did when tested on held-back history
+result.details["holidays"]     # what a bank holiday does to demand
+result.plot(title="ED attendances, next four weeks")
+```
+
+It forecasts any series that can be laid out by hour, day or week
+(`freq="h"`, `"D"` or `"W"`):
+
+| Your table | Call |
+|---|---|
+| One row per event (admissions, attendances, referrals) | `ht.forecast(table, when="arrived")` |
+| Amounts to add up (bed days, cost) | `value="bed_days"` |
+| A level to average (beds occupied, a waiting time) | `value="occupied", how="mean"` |
+| A balance where the latest reading counts (waiting list size) | `value="list_size", how="last"` |
+
+Several methods are tried. Each is tested by forecasting stretches of history
+it was not shown, and the one that did best is used. The prediction interval
+comes from the size of those misses, and the result reports how often it held.
+
+| Method | What it is | Needs |
+|---|---|---|
+| `recent average` | Average of the last four values at the same point in the week | nothing |
+| `smoothing` | Exponential smoothing with a weekly pattern | nothing |
+| `regression` | Least squares on weekly pattern, season and trend | nothing |
+| `boosting` | Gradient-boosted trees | `pip install "hospitools[boosting]"` |
+| `prophet` | Prophet | `pip install "hospitools[prophet]"` |
+
+`methods="all"` tries every method that is installed; `methods=["prophet"]`
+uses one without a contest.
+
+If running short costs more than having spare, say so. With `under_cost=3`
+(one too few is three times as bad as one too many) methods are judged on that
+cost, and the output gains a `plan` column: the figure to plan to.
+
+## Charts
+
+Every result draws its own chart with `result.plot()`.
+
+```python
+import hospitools as ht
+
+hospital = ht.synthetic.make_hospital(seed=1)
+result = ht.forecast(hospital.ed_attendances, when="arrived", name="ED attendances", period_end=hospital.end)
+
+result.plot()                      # a still picture (matplotlib), for a report or a slide
+result.plot(backend="plotly")      # interactive: zoom, hover, click the legend to hide a line
+result.plot(title="A&E next month", ylabel="patients", labels={"observed": "so far"})
+
+# set it once for every chart, with your organisation's colours
+ht.set_style(backend="plotly", primary="#005eb8", secondary="#ed8b00")
+```
+
+`plot()` hands back the matplotlib axes or the plotly figure, so anything else
+can be changed in the usual way. Interactive charts need
+`pip install "hospitools[interactive]"`.
 
 ## Use your own table
 

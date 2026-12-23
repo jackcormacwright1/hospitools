@@ -1,0 +1,682 @@
+"""Forecast an hourly, daily or weekly series, choosing the method by backtest.
+
+Several methods are tried. Each is tested by pretending the last few blocks of
+history have not happened yet, forecasting them, and comparing with what
+actually happened (a rolling backtest). The method that did best is used, and
+its misses set the width of the prediction interval.
+
+Three simple methods are built in. Two more (gradient boosting and Prophet) are
+used if you ask for them and the libraries are installed.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import time
+import warnings
+from collections.abc import Iterable, Mapping
+
+import numpy as np
+import pandas as pd
+
+from hospitools.calendars import holiday_groups
+from hospitools.charts import Chart, Layer
+from hospitools.columns import ColumnError, resolve_columns
+from hospitools.results import Check, Result
+
+_SEASON = {"h": 168, "D": 7, "W": 1}  # how many steps before the weekly pattern repeats
+_STEP = {"h": pd.Timedelta(hours=1), "D": pd.Timedelta(days=1), "W": pd.Timedelta(days=7)}
+_UNIT = {"h": "hour", "D": "day", "W": "week"}
+_HORIZON = {"h": 168, "D": 28, "W": 13}
+_MIN_HISTORY = {"h": 672, "D": 28, "W": 8}
+_MIN_TRAIN = {"h": 1344, "D": 56, "W": 12}
+_LONG_GAP = {"h": 48, "D": 7, "W": 4}
+_MAX_FOLDS = 6
+_BUILT_IN = ("recent average", "smoothing", "regression")
+_OPTIONAL = {"boosting": ("sklearn", "scikit-learn", "boosting"), "prophet": ("prophet", "prophet", "prophet")}
+_HOW = ("count", "sum", "mean", "last")
+
+
+# ---- turning a table into a regular series ---------------------------------------------------
+
+
+def _to_series(table, when, value, how, freq, period_start, period_end):
+    roles = ["when"] + (["value"] if value else [])
+    mapping = {"when": when} | ({"value": value} if value else {})
+    data = resolve_columns(table, roles, mapping, datetimes=["when"])
+    undated = int(data["when"].isna().sum())
+    data = data.dropna(subset=["when"]).sort_values("when", kind="stable")
+    if data.empty:
+        raise ColumnError("the table has no rows with a date")
+    stamp = data["when"]
+    grain = "h" if freq == "h" else "D"  # the span is measured in hours or in days
+    has_times = bool((stamp != stamp.dt.floor(grain)).any())
+
+    start = pd.Timestamp(period_start).floor(grain) if period_start is not None else stamp.min().floor(grain)
+    if period_end is not None:
+        end = pd.Timestamp(period_end).floor(grain)
+    elif freq == "h" and has_times:
+        end = stamp.max().floor("h")  # the hour the extract was taken in is unfinished: leave it out
+    else:
+        end = stamp.max().floor(grain) + _STEP[grain]
+    if end <= start:
+        raise ColumnError("period_end must be after period_start")
+
+    bucket = stamp.dt.floor(grain)
+    if freq == "W":
+        bucket = bucket - pd.to_timedelta(bucket.dt.day_of_week, unit="D")
+        first = start + pd.Timedelta(days=(-start.day_of_week) % 7)  # whole weeks only, Monday to Sunday
+        index = pd.date_range(first, periods=max((end - first).days // 7, 0), freq="7D")
+    else:
+        index = pd.date_range(start, end - _STEP[freq], freq=_STEP[freq])
+
+    keep = (stamp >= start) & (stamp < end)
+    if value:
+        amounts = pd.to_numeric(data["value"], errors="coerce")
+        if amounts.isna().any():
+            raise ColumnError(f"column {value!r} has values that are not numbers")
+    else:
+        amounts = pd.Series(1.0, index=data.index)
+    grouped = amounts[keep].groupby(bucket[keep])
+    series = {"count": grouped.size, "sum": grouped.sum, "mean": grouped.mean, "last": grouped.last}[how]()
+    series = series.reindex(index).astype(float)
+
+    empty = series.isna().to_numpy()
+    if how in ("count", "sum"):
+        series = series.fillna(0.0)
+        empty = series.to_numpy() == 0
+    else:
+        series = series.interpolate(limit_direction="both")
+    runs = pd.Series(empty.astype(int)).groupby((~empty).cumsum()).sum()
+    info = {
+        "undated": undated,
+        "empty": int(empty.sum()),
+        "longest_gap": int(runs.max()) if len(runs) else 0,
+        "last_day_ends_early": None,
+    }
+    if freq == "D" and period_end is None and has_times and len(series) > 14:
+        # if the extract was taken part-way through its last day, that day will look quiet
+        hours = (stamp - stamp.dt.normalize()).dt.total_seconds() / 3600
+        latest = hours.groupby(stamp.dt.normalize()).max()
+        usual = float(latest.iloc[-29:-1].median())
+        if latest.iloc[-1] < usual - 3:
+            info["last_day_ends_early"] = (stamp.max(), usual)
+    return series, info
+
+
+def _position(dates, freq):
+    """Where each step sits in the weekly pattern: hour of the week, day of the week, or nothing."""
+    if freq == "h":
+        return np.asarray(dates.day_of_week * 24 + dates.hour)
+    if freq == "D":
+        return np.asarray(dates.day_of_week)
+    return np.zeros(len(dates), dtype=int)
+
+
+# ---- holidays --------------------------------------------------------------------------------
+
+
+def _resolve_holidays(holidays, first, last):
+    """Turn the ``holidays`` argument into named groups of dates."""
+    if holidays is None:
+        return {}
+    if isinstance(holidays, str):
+        if holidays != "england":
+            raise ValueError("holidays must be 'england', a list of dates, or a dictionary of named lists of dates")
+        return holiday_groups(first.year, last.year)
+    if not isinstance(holidays, Mapping):
+        holidays = {"holiday": holidays}
+    groups = {str(name): pd.DatetimeIndex(pd.to_datetime(list(days))).normalize() for name, days in holidays.items()}
+    return {name: days for name, days in groups.items() if len(days)}
+
+
+def _holiday_counts(groups, dates, freq):
+    """For each step, how many holiday days of each group fall inside it."""
+    counts = np.zeros((len(dates), len(groups)))
+    for j, days in enumerate(groups.values()):
+        if freq == "W":
+            weeks = days - pd.to_timedelta(days.day_of_week, unit="D")
+            counts[:, j] = pd.Series(1, index=weeks).groupby(level=0).sum().reindex(dates, fill_value=0).to_numpy()
+        else:
+            counts[:, j] = dates.normalize().isin(days)
+    return counts
+
+
+def _holiday_effects(y, counts, m, multiplicative):
+    """How far holiday steps sit from ordinary steps at the same point in the week, per holiday group."""
+    n, g = counts.shape
+    effects = np.zeros(g)
+    if g == 0:
+        return effects
+    is_holiday = counts.sum(axis=1) > 0
+    rows, gaps = [], []
+    for t in np.flatnonzero(is_holiday):
+        near = [t + k * m for k in (-4, -3, -2, -1, 1, 2, 3, 4)]
+        near = [j for j in near if 0 <= j < n and not is_holiday[j]]
+        if not near:
+            continue
+        usual = float(np.median(y[near]))
+        if multiplicative and usual <= 0:
+            continue
+        rows.append(counts[t])
+        gaps.append((y[t] - usual) / usual if multiplicative else y[t] - usual)
+    if rows:
+        effects, *_ = np.linalg.lstsq(np.array(rows), np.array(gaps), rcond=None)
+    return effects
+
+
+def _apply_holidays(values, counts, effects, multiplicative, undo=False):
+    if not counts.shape[1]:
+        return values
+    if multiplicative:
+        factor = np.clip(1 + counts @ effects, 0.05, None)
+        return values / factor if undo else values * factor
+    shift = counts @ effects
+    return values - shift if undo else values + shift
+
+
+# ---- the methods: each takes history and returns the next values ------------------------------
+
+
+def _recent_average(y, dates, future, ctx):
+    """The average of the last four values at the same point in the week."""
+    pos, m = _position(dates, ctx["freq"]), _SEASON[ctx["freq"]]
+    by_position = np.full(m, y[-4:].mean())
+    for p in np.unique(pos):
+        by_position[p] = y[pos == p][-4:].mean()
+    return by_position[_position(future, ctx["freq"])]
+
+
+def _smoothing_run(y, m, alpha, gamma):
+    """Exponential smoothing with a level and (when m > 1) an additive weekly pattern."""
+    level = y[:m].mean()
+    season = list(y[:m] - level)
+    sse = 0.0
+    for t in range(m, len(y)):
+        s = season[t % m]
+        error = y[t] - (level + s)
+        sse += error * error
+        level += alpha * error
+        season[t % m] = s + gamma * (1 - alpha) * error
+    return sse, level, season
+
+
+def _smoothing(y, dates, future, ctx):
+    m = _SEASON[ctx["freq"]]
+    y = y[-(len(y) - (len(y) - 4368) // m * m) :] if len(y) > 4368 else y  # recent history is all it uses
+    gammas = (0.05, 0.1, 0.2, 0.4) if m > 1 else (0.0,)
+    best = None
+    for alpha in (0.02, 0.05, 0.1, 0.2, 0.3, 0.5, 0.7):
+        for gamma in gammas:
+            sse, level, season = _smoothing_run(y, m, alpha, gamma)
+            if best is None or sse < best[0]:
+                best = (sse, level, season)
+    _, level, season = best
+    n = len(y)
+    return np.array([level + season[(n + k) % m] for k in range(len(future))])
+
+
+def _design(dates, origin, freq, span_days):
+    m = _SEASON[freq]
+    columns = [np.ones(len(dates))]
+    if m > 1:
+        pos = _position(dates, freq)
+        dummies = np.zeros((len(dates), m - 1))
+        rows = np.flatnonzero(pos > 0)
+        dummies[rows, pos[rows] - 1] = 1.0
+        columns.append(dummies)
+    if span_days >= 365:  # at least one full year before an annual cycle can be seen
+        angle = 2 * np.pi * np.asarray(dates.day_of_year) / 365.25
+        columns += [np.sin(angle), np.cos(angle)]
+    if span_days >= 730:  # two years before a trend can be told apart from the annual cycle
+        columns.append(np.asarray((dates - origin) / pd.Timedelta(days=365.25)))
+    return np.column_stack(columns)
+
+
+def _regression(y, dates, future, ctx):
+    """Least squares on the weekly pattern, annual cycle and trend, using whichever the history is long enough for."""
+    span = (dates[-1] - dates[0]).days + 1
+    coefficients, *_ = np.linalg.lstsq(_design(dates, dates[0], ctx["freq"], span), y, rcond=None)
+    return _design(future, dates[0], ctx["freq"], span) @ coefficients
+
+
+def _boosting_features(y, dates_all, origins, steps, m, freq):
+    """One row per (forecast made at ``origin``, ``step`` ahead). Everything is relative to the recent level."""
+    window = max(4 * m, 4)
+    sums = np.concatenate([[0.0], np.cumsum(y)])
+    o = np.repeat(origins, len(steps))
+    k = np.tile(steps, len(origins))
+    target = o + k - 1
+    level = (sums[o] - sums[o - window]) / window
+    back = target - m * np.ceil(k / m).astype(int)  # the latest step before the origin at the same point in the week
+    profile = np.mean([y[back - i * m] for i in range(4)], axis=0) - level
+    when = dates_all[target]
+    features = np.column_stack(
+        [k, _position(when, freq), np.asarray(when.day_of_year), profile, y[o - 1] - level, level]
+    )
+    return features, level, target
+
+
+def _boosting(y, dates, future, ctx):
+    """Gradient-boosted trees that learn how each step ahead differs from the recent level."""
+    from sklearn.ensemble import HistGradientBoostingRegressor
+
+    freq, m, h, n = ctx["freq"], _SEASON[ctx["freq"]], len(future), len(y)
+    window = max(4 * m, 4)
+    steps = np.arange(1, h + 1)
+    first = max(window, 4 * m)
+    origins = np.arange(first, n - h + 1)
+    if len(origins) < 20:
+        raise ValueError("too little history for boosting")
+    origins = origins[:: max(1, len(origins) * h // 30000)]  # cap the training table at about 30,000 rows
+    dates_all = dates.append(future)
+    x, level, target = _boosting_features(y, dates_all, origins, steps, m, freq)
+    model = HistGradientBoostingRegressor(
+        max_iter=150, learning_rate=0.06, max_leaf_nodes=15, min_samples_leaf=20, early_stopping=False, random_state=0
+    )
+    model.fit(x, y[target] - level)
+    x_new, level_new, _ = _boosting_features(np.concatenate([y, np.zeros(h)]), dates_all, np.array([n]), steps, m, freq)
+    return level_new + model.predict(x_new)
+
+
+def _prophet(y, dates, future, ctx):
+    """Prophet: a trend with changepoints plus weekly and annual patterns."""
+    import logging
+
+    logging.getLogger("cmdstanpy").setLevel(logging.ERROR)
+    logging.getLogger("prophet").setLevel(logging.ERROR)
+    from prophet import Prophet
+
+    freq = ctx["freq"]
+    holidays = ctx["prophet_holidays"] if freq == "D" else None  # otherwise taken out beforehand
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = Prophet(weekly_seasonality=freq != "W", daily_seasonality=freq == "h", holidays=holidays)
+        model.fit(pd.DataFrame({"ds": dates, "y": y}))
+        return model.predict(pd.DataFrame({"ds": future}))["yhat"].to_numpy()
+
+
+_METHODS = {
+    "recent average": _recent_average,
+    "smoothing": _smoothing,
+    "regression": _regression,
+    "boosting": _boosting,
+    "prophet": _prophet,
+}
+
+
+def _installed(name):
+    return importlib.util.find_spec(_OPTIONAL[name][0]) is not None
+
+
+def _resolve_methods(methods):
+    if methods == "default":
+        return list(_BUILT_IN)
+    if methods == "all":
+        return list(_BUILT_IN) + [name for name in _OPTIONAL if _installed(name)]
+    names = [methods] if isinstance(methods, str) else list(methods)
+    for name in names:
+        if name not in _METHODS:
+            raise ValueError(f"unknown method {name!r}: choose from {list(_METHODS)}, 'default' or 'all'")
+        if name in _OPTIONAL and not _installed(name):
+            _, package, extra = _OPTIONAL[name]
+            raise ImportError(f"the {name!r} method needs {package}: pip install 'hospitools[{extra}]'")
+    if not names:
+        raise ValueError("methods cannot be empty")
+    return list(dict.fromkeys(names))
+
+
+def _run(name, y, dates, future, ctx):
+    """Run one method, taking holidays out of the history first and putting them back into the forecast."""
+    groups, freq = ctx["groups"], ctx["freq"]
+    if not groups or (name == "prophet" and freq == "D"):  # Prophet handles daily holidays itself
+        return _METHODS[name](y, dates, future, ctx)
+    counts = _holiday_counts(groups, dates, freq)
+    effects = _holiday_effects(y, counts, _SEASON[freq], ctx["multiplicative"])
+    cleaned = _apply_holidays(y, counts, effects, ctx["multiplicative"], undo=True)
+    ahead = _METHODS[name](cleaned, dates, future, ctx)
+    return _apply_holidays(ahead, _holiday_counts(groups, future, freq), effects, ctx["multiplicative"])
+
+
+# ---- backtest, intervals and choosing --------------------------------------------------------
+
+
+def _backtest(y, dates, horizon, names, ctx):
+    """Errors (actual minus forecast) for each method: one row per fold, one column per step ahead."""
+    folds = min(_MAX_FOLDS, (len(y) - _MIN_TRAIN[ctx["freq"]]) // horizon)
+    if folds < 2:
+        return {}, {}
+    errors = {name: np.zeros((folds, horizon)) for name in names}
+    seconds = dict.fromkeys(names, 0.0)
+    for i, k in enumerate(range(folds, 0, -1)):
+        cut = len(y) - k * horizon
+        for name in names:
+            began = time.perf_counter()
+            errors[name][i] = y[cut : cut + horizon] - _run(name, y[:cut], dates[:cut], dates[cut : cut + horizon], ctx)
+            seconds[name] += time.perf_counter() - began
+    return errors, seconds
+
+
+def _spread(errors):
+    """How big a miss to expect at each step ahead. Flat unless the backtest shows misses growing with distance."""
+    mean_square = (errors**2).mean(axis=0)
+    flat = np.full(errors.shape[1], max(np.sqrt(mean_square.mean()), 1e-9))
+    if errors.shape[1] < 6 or errors.shape[0] < 3:
+        return flat
+    steps = np.arange(1, errors.shape[1] + 1)
+    slope, intercept = np.polyfit(steps, mean_square, 1)
+    near, far = intercept + slope, intercept + slope * steps[-1]
+    if slope <= 0 or near <= 0 or far / near < 1.5:
+        return flat
+    if np.corrcoef(steps, mean_square)[0, 1] < 0.5:  # one noisy step, not a steady rise
+        return flat
+    return np.sqrt(intercept + slope * steps)
+
+
+def _quantiles(errors, probabilities):
+    """Quantiles of the misses, as an offset from the forecast at each step ahead."""
+    spread = _spread(errors)
+    return [q * spread for q in np.quantile((errors / spread).ravel(), probabilities)]
+
+
+def _cost(miss, under_cost):
+    """Average cost of a set of misses (actual minus the figure planned to), in units of over-predicting by one."""
+    return float(np.mean(np.where(miss > 0, under_cost * miss, -miss)))
+
+
+def _held_out(errors, level, under_cost):
+    """Test the interval and the planning figure on each fold, having set them from the other folds only."""
+    tail = (1 - level) / 2
+    plan_at = under_cost / (1 + under_cost)
+    inside, costs = [], []
+    for i in range(len(errors)):
+        low, high, plan = _quantiles(np.delete(errors, i, axis=0), [tail, 1 - tail, plan_at])
+        inside.append(np.mean((errors[i] >= low) & (errors[i] <= high)))
+        costs.append(_cost(errors[i] - plan, under_cost))
+    return float(np.mean(inside)), float(np.mean(costs))
+
+
+def _plot(result: Result) -> Chart:
+    table = result.table
+    seen = table[table["kind"] == "observed"]
+    ahead = table[table["kind"] == "forecast"]
+    recent = seen.tail(max(8 * len(ahead), 60))
+    series, method = result.headline["series"], result.headline["method"]
+    chart = Chart(title=f"Forecast of {series} ({method})", ylabel=series)
+    chart.layers = [
+        Layer("line", "observed", recent["time"], recent["value"]),
+        Layer("band", "prediction interval", ahead["time"], lower=ahead["lower"], upper=ahead["upper"], colour=0),
+        Layer("line", "forecast", ahead["time"], ahead["value"], colour=0),
+    ]
+    if "plan" in ahead.columns:
+        chart.layers.append(Layer("line", "plan to", ahead["time"], ahead["plan"], colour=1, dashed=True))
+    return chart
+
+
+def forecast(
+    table: pd.DataFrame,
+    when: str,
+    value: str | None = None,
+    how: str | None = None,
+    freq: str = "D",
+    horizon: int | None = None,
+    level: float = 0.9,
+    methods: str | Iterable[str] = "default",
+    holidays: str | Iterable | Mapping | None = None,
+    under_cost: float = 1.0,
+    name: str | None = None,
+    period_start: str | pd.Timestamp | None = None,
+    period_end: str | pd.Timestamp | None = None,
+) -> Result:
+    """Forecast any series that can be laid out by hour, day or week.
+
+    Parameters
+    ----------
+    table
+        Either one row per event (an admission, an attendance, a referral), or
+        rows carrying a measurement (beds occupied at midnight, a daily cost).
+    when
+        Name of the column holding the date or time.
+    value
+        Name of a column of numbers. Leave out to count rows.
+    how
+        How rows that fall in the same hour, day or week are combined:
+        ``"count"`` (count the rows), ``"sum"`` (add ``value`` up: for flows
+        such as bed days or cost), ``"mean"`` (average ``value``: for levels
+        such as occupancy or a waiting time) or ``"last"`` (take the latest
+        ``value``: for a balance such as a waiting list size). Defaults to
+        ``"count"`` without ``value`` and ``"sum"`` with it.
+    freq
+        ``"h"`` to forecast each hour, ``"D"`` each day, ``"W"`` whole weeks
+        (Monday to Sunday).
+    horizon
+        How many steps ahead to forecast. Defaults to a week of hours, 28 days
+        or 13 weeks.
+    level
+        Width of the prediction interval: 0.9 means the future value should
+        fall inside it nine times in ten.
+    methods
+        ``"default"`` tries the three built-in methods (``"recent average"``,
+        ``"smoothing"``, ``"regression"``). ``"all"`` adds ``"boosting"`` and
+        ``"prophet"`` if scikit-learn and prophet are installed. Or give a
+        list of names; a single name uses that method without a contest.
+    holidays
+        ``"england"`` for bank holidays in England and Wales, a list of dates,
+        or a dictionary of named lists (each name gets its own effect).
+    under_cost
+        How much worse it is to forecast one too few than one too many. At 1
+        the method with the smallest average miss wins. At 3, say, methods are
+        judged on that lopsided cost, and the output gains a ``plan`` column:
+        the figure to plan to, set above the central forecast so that falling
+        short is as rare as its cost deserves. Below 1 works the other way.
+    name
+        What the series is, for the chart and the summary: ``"ED attendances"``.
+    period_start, period_end
+        The span the table covers. ``period_end`` is exclusive. If left out,
+        the span runs from the first to the last date in the table, and the
+        last day is taken to be complete.
+
+    Returns
+    -------
+    Result
+        ``.to_frame()`` holds the history and the forecast with its interval;
+        ``.details["backtest"]`` compares the methods that were tried, and
+        ``.details["holidays"]`` gives the holiday effects when they are used.
+    """
+    if freq not in _SEASON:
+        raise ValueError("freq must be 'h' (hourly), 'D' (daily) or 'W' (weekly)")
+    horizon = _HORIZON[freq] if horizon is None else horizon
+    if horizon < 1:
+        raise ValueError("horizon must be at least 1")
+    if not 0 < level < 1:
+        raise ValueError("level must be between 0 and 1")
+    if under_cost <= 0:
+        raise ValueError("under_cost must be positive")
+    how = how or ("sum" if value else "count")
+    if how not in _HOW:
+        raise ValueError(f"how must be one of {list(_HOW)}")
+    if how != "count" and not value:
+        raise ValueError(f"how={how!r} needs a value column")
+    names = _resolve_methods(methods)
+
+    series, info = _to_series(table, when, value if how != "count" else None, how, freq, period_start, period_end)
+    unit = _UNIT[freq]
+    if len(series) < _MIN_HISTORY[freq]:
+        raise ColumnError(f"need at least {_MIN_HISTORY[freq]} {unit}s of history, found {len(series)}")
+
+    y = series.to_numpy()
+    dates = series.index
+    future = pd.date_range(dates[-1] + _STEP[freq], periods=horizon, freq=_STEP[freq])
+    never_negative = bool((y >= 0).all())
+    is_flow = how in ("count", "sum")
+    label = name or {"count": "rows", "sum": value, "mean": f"average {value}", "last": value}[how]
+    label = f"{label} per {unit}" if is_flow else f"{label} ({unit} by {unit})"
+
+    groups = _resolve_holidays(holidays, dates[0], future[-1] + _STEP[freq])
+    ctx = {"freq": freq, "groups": groups, "multiplicative": never_negative, "prophet_holidays": None}
+    if groups:
+        ctx["prophet_holidays"] = pd.DataFrame(
+            {"holiday": np.repeat(list(groups), [len(d) for d in groups.values()]),
+             "ds": np.concatenate([d.to_numpy() for d in groups.values()])}
+        )
+
+    weighted = under_cost != 1
+    plan_at = under_cost / (1 + under_cost)
+    tail = (1 - level) / 2
+    errors, seconds = _backtest(y, dates, horizon, names, ctx)
+    if errors:
+        mae = {n: float(np.abs(e).mean()) for n, e in errors.items()}
+        held = {n: _held_out(e, level, under_cost) for n, e in errors.items()}
+        score = {n: held[n][1] for n in names} if weighted else mae
+        method = min(names, key=lambda n: score[n])
+        chosen_errors = errors[method]
+        coverage = held[method][0]
+        folds = len(chosen_errors)
+        backtest = pd.DataFrame(
+            {
+                "method": names,
+                "mean absolute error": [mae[n] for n in names],
+                "bias": [float(-errors[n].mean()) for n in names],
+                "seconds": [round(seconds[n], 2) for n in names],
+                "chosen": [n == method for n in names],
+            }
+        )
+        if weighted:
+            backtest.insert(3, "cost when planning", [held[n][1] for n in names])
+    else:
+        # too little history to test anything: use the simplest method asked for, and its one-step misses
+        method, folds, coverage = names[0] if len(names) == 1 else "recent average", 0, float("nan")
+        lag = 4 * _SEASON[freq]
+        chosen_errors = np.array(
+            [y[t] - _recent_average(y[:t], dates[:t], dates[t : t + 1], ctx)[0] for t in range(lag, len(y))]
+        ).reshape(1, -1)
+        mae = {method: float(np.abs(chosen_errors).mean())}
+        backtest = pd.DataFrame(columns=["method", "mean absolute error", "bias", "seconds", "chosen"])
+
+    point = _run(method, y, dates, future, ctx)
+    if folds:
+        low, high, plan_shift = _quantiles(chosen_errors, [tail, 1 - tail, plan_at])
+        widens = bool(np.ptp(_spread(chosen_errors)) > 0)
+    else:
+        low, high, plan_shift = np.quantile(chosen_errors.ravel(), [tail, 1 - tail, plan_at])
+        widens = False
+    lower, upper, plan = point + low, point + high, point + plan_shift
+    if never_negative:
+        point, lower, upper, plan = (np.clip(a, 0, None) for a in (point, lower, upper, plan))
+
+    observed = pd.DataFrame({"time": dates, "kind": "observed", "value": y, "lower": np.nan, "upper": np.nan})
+    ahead = pd.DataFrame({"time": future, "kind": "forecast", "value": point, "lower": lower, "upper": upper})
+    if weighted:
+        observed["plan"] = np.nan
+        ahead["plan"] = plan
+    out = pd.concat([observed, ahead], ignore_index=True)
+
+    typical = float(y[-8 * _SEASON[freq] :].mean())
+    headline = {
+        "series": label,
+        "method": method,
+        f"forecast mean per {unit}": round(float(point.mean()), 1),
+    }
+    if is_flow:
+        headline["forecast total"] = round(float(point.sum()), 1)
+    if weighted:
+        headline[f"plan-to mean per {unit}"] = round(float(plan.mean()), 1)
+        if is_flow:
+            headline["plan-to total"] = round(float(plan.sum()), 1)
+    headline["typical miss (mean absolute error)"] = round(mae[method], 2)
+    headline["typical miss as % of recent level"] = round(100 * mae[method] / typical, 1) if typical > 0 else float("nan")
+    headline[f"{level:.0%} interval coverage in backtest"] = round(coverage, 2)
+
+    built = {
+        "count": "rows counted",
+        "sum": f"amounts in {value!r} added up",
+        "mean": f"the average of {value!r}",
+        "last": f"the latest {value!r}",
+    }[how]
+    assumptions = [f"The series is {built} per {unit}, from {dates[0]:%Y-%m-%d} to {dates[-1]:%Y-%m-%d}."]
+    if is_flow:
+        assumptions.append(f"A {unit} with no rows counts as zero, and the last {unit} is taken to be complete.")
+    elif info["empty"]:
+        assumptions.append(f"{info['empty']} {unit}s had no rows and were filled in on a straight line between their neighbours.")
+    assumptions.append(
+        "The future is assumed to behave like the past: the same weekly pattern, the same season, "
+        "no new service changes. One-off events are not modelled."
+    )
+    if groups:
+        assumptions.append(
+            "Holidays (" + ", ".join(groups) + ") are each given one effect, "
+            + ("as a percentage of an ordinary day." if never_negative else "as an amount added to an ordinary day.")
+        )
+    else:
+        assumptions.append("Holidays are not modelled: pass holidays='england' or your own dates if they matter.")
+    assumptions.append(
+        f"The {level:.0%} interval is set from how far the method missed in the backtest, "
+        + ("and widens with distance because the misses did." if widens else "and is the same width at every step: "
+           "the misses did not grow with distance.")
+    )
+    if weighted:
+        assumptions.append(
+            f"Forecasting one too few is taken to cost {under_cost:g} times as much as one too many, so the plan "
+            f"column is set to be exceeded about {1 - plan_at:.0%} of the time, and methods were judged on that cost."
+        )
+    span = (dates[-1] - dates[0]).days + 1
+    if span < 365:
+        assumptions.append("Less than a year of history, so no annual cycle could be estimated.")
+    elif span < 730:
+        assumptions.append("Less than two years of history: an annual cycle is estimated from a single year, and no trend.")
+    if info["undated"]:
+        assumptions.append(f"{info['undated']} rows had no date and were left out.")
+    if never_negative:
+        assumptions.append("The history is never negative, so forecasts and intervals are held at zero or above.")
+
+    gap = info["longest_gap"]
+    gap_matters = gap > _LONG_GAP[freq] and (not is_flow or y.mean() > 5)
+    checks = [
+        Check(
+            "enough history to test the methods",
+            folds >= 2,
+            f"{folds} backtests of {horizon} {unit}s each"
+            if folds >= 2
+            else f"too little history for a backtest of {horizon} {unit}s: {method} was used untested",
+        ),
+        Check(
+            "no long gaps in the data",
+            not gap_matters,
+            f"longest run of empty {unit}s: {gap}"
+            + (" (looks like missing data" + (", which the methods will treat as real zeros)" if is_flow else ")") if gap_matters else ""),
+        ),
+    ]
+    if freq == "D" and period_end is None and info["last_day_ends_early"] is not None:
+        last, usual = info["last_day_ends_early"]
+        checks.append(
+            Check(
+                "the last day is complete",
+                False,
+                f"the last row is at {last:%H:%M} on {last:%Y-%m-%d}, but days usually run to about "
+                f"{int(usual):02d}:{int(usual % 1 * 60):02d}. If the extract was taken part-way through the day, "
+                f"pass period_end='{last:%Y-%m-%d}' to leave that day out",
+            )
+        )
+    if folds >= 2:
+        checks.append(
+            Check(
+                "prediction interval held up in the backtest",
+                coverage >= level - 0.1,
+                f"{coverage:.0%} of held-out values fell inside the {level:.0%} interval",
+            )
+        )
+
+    details = {"backtest": backtest}
+    if groups:
+        counts = _holiday_counts(groups, dates, freq)
+        effects = _holiday_effects(y, counts, _SEASON[freq], never_negative)
+        details["holidays"] = pd.DataFrame(
+            {
+                "holiday": list(groups),
+                "days in history": counts.sum(axis=0).astype(int),
+                "days in forecast": _holiday_counts(groups, future, freq).sum(axis=0).astype(int),
+                "effect": np.round(100 * effects, 1) if never_negative else effects,
+                "unit": "% of an ordinary day" if never_negative else "added to an ordinary day",
+            }
+        )
+    return Result("forecast", headline, out, assumptions, checks, details=details, _plotter=_plot)

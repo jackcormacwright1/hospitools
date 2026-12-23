@@ -8,6 +8,9 @@ The hospital is internally consistent: every emergency inpatient stay that
 begins in the period follows an emergency department attendance that ended in
 admission.
 
+Bank holidays in England and Wales are quieter in the emergency department and
+have no elective admissions.
+
 The hospital is already full on its first day. Generation starts some weeks
 before the requested period (the run-in) and every stay that overlaps the period
 is kept, so ``spells`` includes patients admitted before ``start`` who were still
@@ -22,6 +25,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from hospitools.calendars import holiday_groups
+
 WARD_GROUPS = ("Medical", "Surgical", "Elderly care")
 
 _DEFAULT_TRUTH: dict[str, Any] = {
@@ -29,6 +34,8 @@ _DEFAULT_TRUTH: dict[str, Any] = {
     "ed_mean_daily_attendances": 300.0,
     "ed_weekday_multiplier": {"Mon": 1.08, "Tue": 1.01, "Wed": 0.99, "Thu": 0.98, "Fri": 1.00, "Sat": 0.96, "Sun": 0.98},
     "ed_seasonal_amplitude": 0.06,  # demand is this fraction higher at the mid-January peak
+    "ed_bank_holiday_multiplier": 0.93,  # demand on a bank holiday, against the same weekday otherwise
+    "ed_christmas_day_multiplier": 0.80,
     "ed_hourly_weights": [1.0, 0.8, 0.7, 0.6, 0.6, 0.7, 1.0, 1.6, 2.4, 3.2, 3.6, 3.7,
                           3.6, 3.5, 3.4, 3.4, 3.5, 3.6, 3.6, 3.3, 2.8, 2.3, 1.8, 1.3],
     "ed_acuity_share": {1: 0.01, 2: 0.09, 3: 0.45, 4: 0.35, 5: 0.10},
@@ -39,6 +46,7 @@ _DEFAULT_TRUTH: dict[str, Any] = {
     "emergency_ward_group_share": {"Medical": 0.60, "Surgical": 0.12, "Elderly care": 0.28},
     # elective admissions
     "elective_mean_weekday_admissions": 18.0,
+    "elective_on_bank_holidays": False,
     "elective_ward_group_share": {"Medical": 0.15, "Surgical": 0.85, "Elderly care": 0.0},
     # length of stay in days: log-normal with this median and spread (sigma of the log)
     "los_median_days": {
@@ -153,7 +161,10 @@ def make_hospital(
     # ---- emergency department attendances -------------------------------------------------
     weekday = _weekday_multipliers(truth)[dates.day_of_week]
     seasonal = 1.0 + truth["ed_seasonal_amplitude"] * np.cos(2 * np.pi * (dates.day_of_year - 15) / 365.25)
-    daily_mean = truth["ed_mean_daily_attendances"] * weekday * seasonal
+    holidays = holiday_groups(dates[0].year, dates[-1].year)
+    on_holiday = np.where(dates.isin(holidays["bank holiday"]), truth["ed_bank_holiday_multiplier"], 1.0)
+    on_holiday = np.where(dates.isin(holidays["Christmas Day"]), truth["ed_christmas_day_multiplier"], on_holiday)
+    daily_mean = truth["ed_mean_daily_attendances"] * weekday * seasonal * on_holiday
     daily_count = rng.poisson(daily_mean)
     n_ed = int(daily_count.sum())
 
@@ -220,8 +231,8 @@ def make_hospital(
     emergency["admitted"] = pd.to_datetime(emergency["admitted"])
     emergency["discharged"] = _daytime_discharge(emergency["admitted"], em_los, rng)
 
-    # ---- elective spells: weekdays only ---------------------------------------------------
-    is_weekday = dates.day_of_week < 5
+    # ---- elective spells: weekdays only, and not on bank holidays -------------------------
+    is_weekday = (dates.day_of_week < 5) & ~dates.isin(holidays["bank holiday"]) & ~dates.isin(holidays["Christmas Day"])
     el_count = rng.poisson(truth["elective_mean_weekday_admissions"] * is_weekday)
     n_el = int(el_count.sum())
     el_day = np.repeat(np.arange(days), el_count)
