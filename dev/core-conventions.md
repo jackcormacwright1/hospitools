@@ -146,7 +146,8 @@ Rules:
 - A range is reported as computed. If the answer lies outside it, that is flagged, not hidden.
 - A range says how many refits it rests on. Twenty is a first look; a hundred before relying on it; several hundred for a formal report.
 - A range says how settled it is: worked out again from each half of the refits, how far do its ends move?
-- What a scenario changes has a range of its own, from simulating each refit with and without it on the same random numbers. It is never the gap between two separate ranges.
+- What a scenario changes has a range of its own, from simulating each refit with and without it on the same patients. It is never the gap between two separate ranges. It is the middle 95% of the refits' own savings, with nothing added or taken away: a refit's saving is already a like-for-like difference, and re-centring it on the main estimate (done in 0.3.0 and 0.3.1) adds a chance shift of whole beds that can break what is known for certain.
+- Every simulator checks its savings against the direction its scenarios can move things, in the main estimate and in every refit.
 - A range for a scenario assumes the scenario does what it says. Whether it would is a question about the intervention, not the data.
 
 Today (0.2): `beds` does this, with refits on by default (20). The shape

@@ -17,6 +17,7 @@
 13. **Work done for accuracy cannot change the answer.** Simulating more nights beforehand, or adding a scenario that cannot reach the period, leaves every number exactly as it was.
 14. **Everything observed is in the model.** Every row a caller supplies is either used or reported as left out; nobody in hospital is dropped because their group is unusual.
 15. **What is observed is not resampled.** Uncertainty is estimated for what was estimated (rates, lengths of stay), never for what is known (who is in hospital today).
+16. **What is known for certain is checked.** Where the answer's direction or size is fixed whatever the data (fewer patients cannot need more beds; a change that never reaches the period saves nothing), the tool checks its own output against it, in the main estimate and in every refit, and fails loudly. A correction that can break such a constraint is not applied.
 16. **Stays light.** numpy and pandas in the base install. Anything heavier is an optional extra with a clear message when it is missing.
 
 ## Words

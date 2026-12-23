@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.3.0 is on PyPI. 0.3.1 is built and waiting to
+Status at the time of writing: 0.3.1 is on PyPI. 0.3.2 is built and waiting to
 be released. Real-data validation, listed under 0.2.0, is still to begin.
 
 Two rules shape everything below.
@@ -61,13 +61,18 @@ No new questions answered; the ground the simulators will stand on.
 - [x] How settled the ranges are, from two halves of the refits
 - [x] No stand-in number shown as an estimate in the streams table
 
-## 0.3.1: review fixes (built, not yet released)
+## 0.3.1: review fixes (released)
 
 - [x] A scenario that changes admissions keeps the baseline's patients, so nights before a change are identical and savings are not chance
 - [x] The share of refits reaching a target is given as a plain count and as the centred figure, each named for what it is
 - [x] `target_saving` moved to the end of the arguments; a test fixes every tool's argument order
 - [x] `.settings` records the resamples really used, and a custom holiday calendar date by date
 - [x] A scenario for an empty list of groups is refused
+
+## 0.3.2: review fix (built, not yet released)
+
+- [x] A saving's range and target share are the refits exactly as they came out; the centred figure is removed
+- [x] A check that every saving has a sign its scenario can produce, and one that each saving agrees with its range
 
 ## 0.4.0: outputs people can use
 
