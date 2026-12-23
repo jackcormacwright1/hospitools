@@ -3,8 +3,8 @@
 Analysis and simulation tools for hospital operations, in Python.
 
 **Status: early development.** The foundations are in place: flexible column
-mapping, a shared result object, a synthetic hospital to test against, and two
-tools so far (bed occupancy and forecasting). The interface may still change.
+mapping, a shared result object, a synthetic hospital to test against, and three
+tools so far (bed occupancy, forecasting and a bed simulator). The interface may still change.
 
 ## Quick start
 
@@ -31,6 +31,7 @@ same way.
 |---|---|
 | `ht.occupancy` | How many beds were occupied, hour by hour or day by day? |
 | `ht.forecast` | How many admissions, attendances or referrals should we expect next? |
+| `ht.beds` | How many beds do we need, and what would change that? |
 
 ### Forecasting
 
@@ -80,6 +81,43 @@ uses one without a contest.
 If running short costs more than having spare, say so. With `under_cost=3`
 (one too few is three times as bad as one too many) methods are judged on that
 cost, and the output gains a `plan` column: the figure to plan to.
+
+### Beds
+
+```python
+import hospitools as ht
+
+hospital = ht.synthetic.make_hospital(seed=1, scale=0.5)
+result = ht.beds(
+    hospital.spells,
+    group="ward_group",                # size beds for each of these
+    split="admission_method",          # emergency and elective patients arrive differently
+    period_start=hospital.start,
+    period_end=hospital.end,
+    scenarios=[
+        ht.Scenario("3% more admissions", admissions=1.03),
+        ht.Scenario("elderly care stays 10% shorter", stay=0.9, groups="Elderly care"),
+    ],
+)
+
+print(result)
+result.details["beds"]         # core and escalation beds for each group
+result.details["scenarios"]    # beds saved by each scenario
+```
+
+Give it one row per inpatient stay, with the discharge left empty for patients
+still in hospital. It learns admissions (rate, weekly pattern, season, surges)
+and resamples the stays themselves, simulates midnight occupancy hundreds of
+times, and reports **core beds** (enough on 85% of nights) and **escalation
+beds** (enough on 95%) as whole numbers.
+
+- `start_from="current"` starts from the patients in hospital now, for the
+  next few weeks, instead of a planning year.
+- A `Scenario` changes admissions, shortens stays, diverts flagged patients or
+  caps long stays, for every group or some. Every scenario sees the same
+  simulated arrivals, so the difference is the scenario and not chance.
+- `refits=30` refits the model to reshuffled copies of the data to show how
+  far the bed numbers could move. It is slower, and worth it before a decision.
 
 ## Charts
 

@@ -1,6 +1,7 @@
 """hospitools: analysis and simulation tools for hospital operations."""
 
 from hospitools import calendars, synthetic
+from hospitools.beds import Scenario, beds
 from hospitools.charts import get_style, set_style
 from hospitools.columns import ColumnError, check_interval, length_of_stay, resolve_columns
 from hospitools.forecast import forecast
@@ -14,6 +15,8 @@ __all__ = [
     "ColumnError",
     "calendars",
     "Result",
+    "Scenario",
+    "beds",
     "check_interval",
     "forecast",
     "get_style",
