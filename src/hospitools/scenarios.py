@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 
+import zlib
+
 import numpy as np
 import pandas as pd
 
@@ -48,7 +50,7 @@ class Scenario:
     >>> growth = ht.Scenario("3% more admissions", admissions=1.03)
     >>> winter_ward = ht.Scenario("shorter stays from October", stay=0.9, groups="Elderly care", starts="2027-10-01")
     >>> both = ht.Scenario.combine("growth and shorter stays", growth, winter_ward)
-    >>> [part.name for part in both.parts]
+    >>> sorted(part.name for part in both.parts)
     ['3% more admissions', 'shorter stays from October']
     """
 
@@ -105,13 +107,28 @@ class Scenario:
 
         Each keeps its own groups and dates, so this is how to describe
         changes that start at different times or apply to different wards.
-        The order they are given in does not change the result.
+        Neither the order they are given in nor their names change the result.
+
+        Where two changes could both apply to the same patient, each is judged
+        on the patient as they would have been without the other: two
+        long-stay caps both look at the stay before any cap, and the shorter
+        target wins; a patient is diverted if any change diverts them.
         """
         if len(scenarios) < 2 or any(not isinstance(s, Scenario) for s in scenarios):
             raise ValueError("combine needs a name followed by two or more scenarios")
         flat = tuple(part for scenario in scenarios for part in scenario.parts)
-        flat = tuple(sorted(flat, key=lambda part: (part.name, repr(part))))  # so the order given cannot matter
+        flat = tuple(sorted(flat, key=lambda part: part.key()))  # so neither the order given nor the names can matter
         return cls(name, _parts=flat)
+
+    def key(self) -> int:
+        """A number that identifies what a single change does, whatever it is called.
+
+        Used to order changes and to give each its own stream of random
+        numbers, so that renaming a scenario cannot alter a result.
+        """
+        content = (self.admissions, self.stay, tuple(sorted(self.divert.items())), self.long_stay, self.groups,
+                   str(self.starts), str(self.ends))
+        return zlib.crc32(repr(content).encode())
 
     def kinds(self) -> set[str]:
         """Which kinds of change this scenario makes: demand, duration, routing, timing."""

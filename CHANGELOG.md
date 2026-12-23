@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.2.1 (not yet released)
+
+Fixes for five problems found by an independent review of 0.2.0, all in
+`beds`, and one of the same kind found in `compare` while fixing them. Anyone
+combining scenarios, forecasting from today's patients, or using refit ranges
+should upgrade.
+
+- **Renaming a scenario could change its result.** Where two long-stay caps
+  could apply to the same patient, the second was judged on stays the first
+  had already cut, and which went first depended on the alphabetical order of
+  their names. In one case the answer moved by 30 beds. Now each cap is judged
+  on the stay before any cap and the shorter target wins, and a scenario's
+  name plays no part in ordering or in random numbers.
+- **Refits changed who was in hospital today.** With `start_from="current"`,
+  reshuffling the data also reshuffled the patients currently in a bed, giving
+  ranges such as 16 to 257 around a known 75. Those patients, and how long
+  each has been in, are now the same in every refit; only arrivals and lengths
+  of stay are refitted.
+- **A flag column could overwrite the tool's own columns.** A flag called
+  `finished` emptied the hospital, and one called `day` crashed. A caller's
+  columns are now held under names of their own and cannot collide. `compare`
+  had the same fault for an adjustment column called `group` or `outcome`.
+- **A change that affected nobody could change the answer** by a few beds,
+  because it used up random numbers that other draws depended on. Arrivals,
+  the choice of stay, patients already in hospital, and each change now have
+  separate random numbers, so a scenario can only alter what it actually
+  changes.
+- **Refits could crash on sparse data** with a message suggesting the table
+  was empty. Reshuffled copies that cannot be fitted are now skipped and
+  counted; if too few are usable, the bed numbers are returned without a
+  range and a check fails to say so.
+
+### Also changed
+
+- **Refit ranges no longer include simulation noise.** Every refit is now
+  simulated with the same random numbers, so two refits differ only because
+  their data differ. Identical weeks reshuffled used to give a range of 99 to
+  107; they now give a range a bed or two wide.
+- The bed number itself always lies inside its own range.
+- The result says how many refits a range rests on and that 20 is a rough
+  guide: use 100 before relying on a range and 500 or more for a formal report.
+- Because the random numbers are organised differently, **bed numbers for a
+  given seed differ slightly from 0.2.0**. That is simulation noise, not a
+  change of method.
+
 ## 0.2.0
 
 Shared foundations: no new questions answered, but the ground the next tools

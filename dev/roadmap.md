@@ -39,7 +39,19 @@ No new questions answered; the ground the simulators will stand on.
 - [x] `result.to_excel(path)`: results, assumptions and checks in one workbook
 - [ ] Independent validation on real hospital data begins, under that organisation's governance and outside this repository, following validation-protocol.md. Only the write-up comes back here. It is listed this early on purpose: it is the item most likely to change everything after it
 
+## 0.2.1: review fixes (built, not yet released)
+
+- [x] Five faults in `beds` found by independent review of 0.2.0, and one of the same kind in `compare`, each with a regression test
+- [x] Refit ranges no longer count simulation noise as uncertainty
+
 ## 0.3.0: outputs people can use
+
+Two items raised by the same review come first, because they change what a
+decision can rest on:
+
+- **A range for what each scenario saves.** Run the baseline and the scenario on each refit, on the same random numbers, and report the spread of the difference: beds saved, its range, and the share of refits in which it saves at least a stated number of beds. "22 beds saved (14 to 31)" is a basis for an investment; "22" is not
+- **A workbook that can be audited on its own.** Two more sheets in `to_excel`: Parameters (package version, date run, seed, runs, refits, horizon, cover, which columns were used) and Scenario definitions (each change, its size, flag, groups and dates). A result needs to carry its own settings for this
+- A check on whether enough refits were run: report how much a range moves between two halves of the refits
 
 - Capacity lines and percentages in `occupancy`; weekday-by-hour summary
 - Hourly demand and daytime peak in `beds`

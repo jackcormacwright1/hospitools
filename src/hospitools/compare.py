@@ -158,7 +158,10 @@ def compare(
         raise ValueError("adjust cannot include the outcome or the group column: adjusting for either removes the thing being compared")
     if outcome == group:
         raise ValueError("outcome and group are the same column")
-    data = resolve_columns(table, ["outcome", "group", *adjust], {"outcome": outcome, "group": group} | {a: a for a in adjust})
+    # the caller's adjustment columns are held under names of their own, so that one called "group" or
+    # "outcome" cannot land on top of the columns being compared
+    held = [f"adjust:{a}" for a in adjust]
+    data = resolve_columns(table, ["outcome", "group", *held], {"outcome": outcome, "group": group} | dict(zip(held, adjust)))
     before = len(data)
     if not pd.api.types.is_numeric_dtype(data["outcome"]) and not pd.api.types.is_bool_dtype(data["outcome"]):
         # text read from a file: a blank cell is missing, and numbers may have arrived as text
@@ -206,7 +209,7 @@ def compare(
     rng = np.random.default_rng(seed)
     resamples_used = int(max(200, min(resamples, _MAX_DRAWS // max(len(y), 1))))
     z = NormalDist().inv_cdf(1 - (1 - level) / 2)
-    strata = _strata(data, adjust).to_numpy() if adjust else None
+    strata = _strata(data, held).to_numpy() if adjust else None
     # the same rows in a different order must give the same ranges for the same seed
     order = np.lexsort((strata, y)) if adjust else np.argsort(y, kind="stable")
     y, groups, strata = y[order], groups[order], (strata[order] if adjust else None)
