@@ -7,13 +7,14 @@ ready to build.
 
 ## Analysers
 
-### compare (next)
+### compare: refinements
 
-- **Question:** is this group different from that one, by how much, and could it be chance?
-- **In:** a table, an outcome column, a group column; optionally columns to adjust for.
-- **Method:** pick by outcome type. Yes/no outcome: difference in proportions. Skewed amounts such as length of stay: difference in medians and means with a bootstrap range. Counts over time: rate ratio. Report the size of the difference first and the range second; no bare p-values. With adjustment columns, compare within strata and combine.
-- **Test:** two synthetic groups with a known difference are recovered; two with none are reported as no clear difference about 95 times in 100.
-- **Watch for:** many groups compared at once (say how many comparisons were made); before-and-after comparisons where the season differs.
+Built in 0.1. Still to add:
+
+- Counts over time compared as a rate ratio (admissions per week before and after a change).
+- Adjusted medians, not only adjusted averages.
+- A before-and-after mode that warns when the two periods cover different seasons.
+- Matching as an alternative to strata when there are many adjustment columns.
 
 ### event_times
 
@@ -75,5 +76,5 @@ ready to build.
 
 ## Order
 
-compare, then event_times (small, reuses code), then ed and sessions (both
+event_times (small, reuses code), then ed and sessions (both
 have earlier models to port), then waiting_list.

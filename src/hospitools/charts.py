@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
+
 # eight colours chosen to stay distinguishable for colour-blind readers when used in this order
 DEFAULT_COLOURS = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647")
 NEUTRAL = "#595959"  # what has already happened
@@ -18,9 +20,9 @@ _style: dict[str, Any] = {"backend": "matplotlib", "colours": DEFAULT_COLOURS, "
 
 @dataclass
 class Layer:
-    """One thing drawn on a chart: a line, or a shaded band between ``lower`` and ``upper``."""
+    """One thing drawn on a chart: a line, a shaded band between ``lower`` and ``upper``, or points with ranges."""
 
-    kind: str  # "line" or "band"
+    kind: str  # "line", "band" or "points" (a dot at y with a bar from lower to upper)
     label: str
     x: Any
     y: Any = None
@@ -36,6 +38,7 @@ class Chart:
     xlabel: str = ""
     ylabel: str = ""
     layers: list[Layer] = field(default_factory=list)
+    zero_line: bool = False
 
 
 def _check_colours(colours) -> tuple[str, ...]:
@@ -63,6 +66,14 @@ def set_style(backend: str | None = None, colours=None, primary=None, secondary=
     colours
         The whole scheme in order, if you want to set more than two.
         ``"default"`` goes back to the built-in scheme and grey.
+
+    Examples
+    --------
+    >>> import hospitools as ht
+    >>> ht.set_style(primary="#005eb8", secondary="#ed8b00")
+    >>> ht.get_style()["colours"][:2]
+    ('#005eb8', '#ed8b00')
+    >>> ht.set_style(colours="default")
     """
     if backend is not None:
         if backend not in _BACKENDS:
@@ -102,11 +113,19 @@ def _draw_matplotlib(chart: Chart, colours, ax):
         colour = _colour(layer, colours)
         if layer.kind == "band":
             ax.fill_between(layer.x, layer.lower, layer.upper, color=colour, alpha=0.2, linewidth=0, label=layer.label)
+        elif layer.kind == "points":
+            y, low, high = (np.asarray(v, dtype=float) for v in (layer.y, layer.lower, layer.upper))
+            ax.errorbar(list(layer.x), y, yerr=[y - low, high - y], fmt="o", color=colour, markersize=7, linewidth=2,
+                        capsize=4, label=layer.label)
+            ax.margins(x=0.5 / max(len(y), 1) + 0.1)
         else:
             ax.plot(layer.x, layer.y, color=colour, linewidth=2 if layer.colour is not None else 1.5,
                     linestyle="--" if layer.dashed else "-", label=layer.label)
+    if chart.zero_line:
+        ax.axhline(0, color="0.4", linewidth=1)
     if len(chart.layers) > 1:
-        ax.legend(frameon=False)
+        # under the plot, so it can never sit on top of the data
+        ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.1), ncol=min(len(chart.layers), 4))
     ax.set_title(chart.title)
     ax.set_xlabel(chart.xlabel)
     ax.set_ylabel(chart.ylabel)
@@ -145,6 +164,12 @@ def _draw_plotly(chart: Chart, colours):
             figure.add_trace(go.Scatter(x=layer.x, y=layer.upper, mode="lines", line={"width": 0}, fill="tonexty",
                                         fillcolor=_fill(colour, 0.2), legendgroup=layer.label, name=layer.label,
                                         hovertemplate="%{y:,.1f}"))
+        elif layer.kind == "points":
+            y, low, high = (np.asarray(v, dtype=float) for v in (layer.y, layer.lower, layer.upper))
+            figure.add_trace(go.Scatter(x=list(layer.x), y=y, mode="markers", name=layer.label, marker={"color": colour, "size": 10},
+                                        error_y={"type": "data", "symmetric": False, "array": high - y, "arrayminus": y - low,
+                                                 "color": colour, "thickness": 2, "width": 6},
+                                        hovertemplate="%{y:,.3g}"))
         else:
             figure.add_trace(go.Scatter(x=layer.x, y=layer.y, mode="lines", name=layer.label, hovertemplate="%{y:,.1f}",
                                         line={"color": colour, "width": 2, "dash": "dash" if layer.dashed else "solid"}))
@@ -158,6 +183,8 @@ def _draw_plotly(chart: Chart, colours):
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.0, "xanchor": "left", "x": 0},
         margin={"l": 60, "r": 20, "t": 70, "b": 40},
     )
+    if chart.zero_line:
+        figure.add_hline(y=0, line_width=1, line_color="#666666")
     return figure
 
 

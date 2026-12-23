@@ -60,6 +60,14 @@ def occupancy(
     -------
     Result
         ``.to_frame()`` has one row per time (and group) with the number occupied.
+
+    Examples
+    --------
+    >>> import hospitools as ht
+    >>> hospital = ht.synthetic.make_hospital(seed=1, days=60, scale=0.3)
+    >>> result = ht.occupancy(hospital.spells, group="ward_group", period_start=hospital.start)
+    >>> daily = result.to_frame()
+    >>> all_passed = result.ok
     """
     roles = ["start", "end"] + (["group"] if group else [])
     mapping = {"start": start, "end": end} | ({"group": group} if group else {})

@@ -55,6 +55,12 @@ def bank_holidays(first_year: int, last_year: int) -> pd.DataFrame:
 
     Where a holiday falls on a weekend the row is the substitute weekday, as in
     the official list.
+
+    Examples
+    --------
+    >>> from hospitools.calendars import bank_holidays
+    >>> bank_holidays(2027, 2027)["date"].dt.strftime("%d %b").tolist()
+    ['01 Jan', '26 Mar', '29 Mar', '03 May', '31 May', '30 Aug', '27 Dec', '28 Dec']
     """
     if first_year < 2000:
         raise ValueError("bank holidays are only worked out from the year 2000 onwards")

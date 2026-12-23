@@ -1,0 +1,284 @@
+"""Compare groups: is this one different from that one, by how much, and could it be chance?
+
+The answer is always a size and a range, never a bare p-value: "stays are 1.8
+nights longer on average (somewhere between 1.2 and 2.4)". A difference is
+called clear when the range does not include zero.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from statistics import NormalDist
+
+import numpy as np
+import pandas as pd
+
+from hospitools.charts import Chart, Layer
+from hospitools.columns import ColumnError, resolve_columns
+from hospitools.results import Check, Result
+
+_MIN_ROWS = 30
+_MAX_DRAWS = 40_000_000  # rows x resamples the bootstrap is allowed to draw
+
+
+def _wilson(successes: int, n: int, z: float) -> tuple[float, float]:
+    """A range for a proportion that behaves well for small groups and shares near 0 or 1."""
+    p = successes / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return centre - half, centre + half
+
+
+def _share_difference(a: np.ndarray, b: np.ndarray, z: float) -> tuple[float, float, float]:
+    """Difference in shares (a minus b) with Newcombe's range, built from each group's Wilson range."""
+    pa, pb = a.mean(), b.mean()
+    la, ua = _wilson(int(a.sum()), len(a), z)
+    lb, ub = _wilson(int(b.sum()), len(b), z)
+    difference = pa - pb
+    return difference, difference - np.sqrt((pa - la) ** 2 + (ub - pb) ** 2), difference + np.sqrt((ua - pa) ** 2 + (pb - lb) ** 2)
+
+
+def _bootstrap(a: np.ndarray, b: np.ndarray, statistic, resamples: int, level: float, rng) -> tuple[float, float]:
+    """Range for statistic(a) - statistic(b): redraw each group from itself many times and see how far it moves."""
+    draws = np.empty(resamples)
+    for i in range(resamples):
+        draws[i] = statistic(a[rng.integers(0, len(a), len(a))]) - statistic(b[rng.integers(0, len(b), len(b))])
+    tail = (1 - level) / 2
+    low, high = np.quantile(draws, [tail, 1 - tail])
+    return float(low), float(high)
+
+
+def _strata(data: pd.DataFrame, adjust: list[str]) -> pd.Series:
+    """One label per row from the adjustment columns. Numbers with many values are cut into fifths."""
+    parts = []
+    for column in adjust:
+        values = data[column]
+        if pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values) and values.nunique() > 8:
+            values = pd.qcut(values, 5, duplicates="drop")
+        parts.append(values.astype(str))
+    return parts[0].str.cat(parts[1:], sep=" | ") if len(parts) > 1 else parts[0]
+
+
+def _standardised(values: np.ndarray, strata: np.ndarray, weights: dict) -> float:
+    """The group's average if it had the shared mix of strata: each stratum's mean, weighted the same way."""
+    frame = pd.Series(values).groupby(strata).mean()
+    shared = frame.reindex(list(weights))
+    present = shared.notna().to_numpy()
+    w = np.array(list(weights.values()))[present]
+    return float(np.sum(shared.to_numpy()[present] * w) / w.sum())
+
+
+def _adjusted_difference(a, sa, b, sb, resamples, level, rng):
+    """Difference in averages after giving both groups the same mix of strata, with a bootstrap range."""
+    both = sorted(set(sa) & set(sb))
+    if not both:
+        raise ColumnError("the groups have nothing in common on the adjustment columns, so they cannot be adjusted")
+    keep_a, keep_b = np.isin(sa, both), np.isin(sb, both)
+    a, sa, b, sb = a[keep_a], sa[keep_a], b[keep_b], sb[keep_b]
+    counts = pd.Series(np.concatenate([sa, sb])).value_counts()
+    weights = {stratum: float(counts[stratum]) for stratum in both}
+    difference = _standardised(a, sa, weights) - _standardised(b, sb, weights)
+    draws = np.empty(resamples)
+    for i in range(resamples):
+        ia, ib = rng.integers(0, len(a), len(a)), rng.integers(0, len(b), len(b))
+        draws[i] = _standardised(a[ia], sa[ia], weights) - _standardised(b[ib], sb[ib], weights)
+    tail = (1 - level) / 2
+    low, high = np.nanquantile(draws, [tail, 1 - tail])
+    matched = (keep_a.sum() + keep_b.sum()) / (len(keep_a) + len(keep_b))
+    return difference, float(low), float(high), float(matched)
+
+
+def _plot(result: Result) -> Chart:
+    table = result.table
+    measure = table["measure"].iloc[0]
+    rows = table[table["measure"] == measure]
+    reference = rows["reference"].iloc[0]
+    chart = Chart(
+        title=f"Difference in {measure} of {result.headline['outcome']} from {reference}",
+        ylabel=f"difference from {reference}",
+        zero_line=True,
+    )
+    chart.layers = [Layer("points", "difference and its range", rows["group"].astype(str), rows["difference"], lower=rows["low"], upper=rows["high"], colour=0)]
+    return chart
+
+
+def compare(
+    table: pd.DataFrame,
+    outcome: str,
+    group: str,
+    reference=None,
+    adjust: str | Iterable[str] | None = None,
+    level: float = 0.95,
+    resamples: int = 2000,
+    seed: int = 0,
+) -> Result:
+    """Compare an outcome between groups, giving the size of each difference and a range for it.
+
+    Parameters
+    ----------
+    table
+        One row per patient, stay, attendance or whatever is being compared.
+    outcome
+        The column to compare. A yes/no column (true/false, or two values)
+        is compared as a share. A column of numbers is compared by its mean
+        and its median.
+    group
+        The column that says which group each row is in.
+    reference
+        The group every other group is compared with. Defaults to the first
+        in sorted order.
+    adjust
+        Columns to take account of, such as age or how the patient was
+        admitted. Both groups are given the same mix of these before they are
+        compared, so a difference that only reflects a different mix of
+        patients disappears. Numbers are cut into fifths.
+    level
+        How sure the range is: 0.95 means the true difference should lie
+        inside it 19 times in 20.
+    resamples
+        How many times the data are redrawn to find the range.
+    seed
+        The same seed gives the same answer.
+
+    Examples
+    --------
+    >>> import hospitools as ht
+    >>> hospital = ht.synthetic.make_hospital(seed=1, days=120, scale=0.3)
+    >>> spells = hospital.spells.dropna(subset=["discharged"])
+    >>> spells = spells.assign(nights=ht.length_of_stay(spells, "admitted", "discharged"))
+    >>> result = ht.compare(spells, outcome="nights", group="ward_group", reference="Medical", resamples=200)
+    >>> difference = result.to_frame()
+    """
+    if not 0 < level < 1:
+        raise ValueError("level must be between 0 and 1")
+    if resamples < 100:
+        raise ValueError("resamples must be at least 100")
+    adjust = [adjust] if isinstance(adjust, str) else list(adjust or [])
+    data = resolve_columns(table, ["outcome", "group", *adjust], {"outcome": outcome, "group": group} | {a: a for a in adjust})
+    before = len(data)
+    data = data.dropna()
+    dropped = before - len(data)
+    if data.empty:
+        raise ColumnError("no rows have an outcome, a group and every adjustment column")
+
+    values = data["outcome"]
+    distinct = values.nunique()
+    is_share = pd.api.types.is_bool_dtype(values) or distinct == 2
+    if is_share:
+        positive = True if pd.api.types.is_bool_dtype(values) else sorted(values.unique())[-1]
+        y = (values == positive).to_numpy(dtype=float)
+    else:
+        y = pd.to_numeric(values, errors="coerce").to_numpy(dtype=float)
+        if np.isnan(y).any():
+            raise ColumnError(f"column {outcome!r} is neither yes/no nor numbers")
+    groups = data["group"].to_numpy()
+    names = sorted(pd.unique(groups), key=str)
+    if len(names) < 2:
+        raise ColumnError(f"column {group!r} has only one group: {names}")
+    if reference is None:
+        reference = names[0]
+    elif reference not in names:
+        raise ValueError(f"reference {reference!r} is not one of the groups: {names}")
+    others = [name for name in names if name != reference]
+
+    rng = np.random.default_rng(seed)
+    resamples_used = int(max(200, min(resamples, _MAX_DRAWS // max(len(y), 1))))
+    z = NormalDist().inv_cdf(1 - (1 - level) / 2)
+    strata = _strata(data, adjust).to_numpy() if adjust else None
+    b = y[groups == reference]
+    rows, matched_shares = [], []
+    for name in others:
+        a = y[groups == name]
+        base = {"group": name, "reference": reference, "rows in group": len(a), "rows in reference": len(b)}
+        if adjust:
+            difference, low, high, matched = _adjusted_difference(
+                a, strata[groups == name], b, strata[groups == reference], min(resamples_used, 500), level, rng
+            )
+            matched_shares.append(matched)
+            label = "share (adjusted)" if is_share else "mean (adjusted)"
+            rows.append(base | {"measure": label, "group value": np.nan, "reference value": np.nan, "difference": difference, "low": low, "high": high})
+        if is_share:
+            difference, low, high = _share_difference(a, b, z)
+            rows.append(base | {"measure": "share", "group value": a.mean(), "reference value": b.mean(), "difference": difference, "low": low, "high": high})
+        else:
+            for label, statistic in (("mean", np.mean), ("median", np.median)):
+                low, high = _bootstrap(a, b, statistic, resamples_used, level, rng)
+                rows.append(base | {"measure": label, "group value": statistic(a), "reference value": statistic(b), "difference": statistic(a) - statistic(b), "low": low, "high": high})
+    out = pd.DataFrame(rows)
+    out["clear difference"] = (out["low"] > 0) | (out["high"] < 0)
+    out = out[["group", "reference", "measure", "group value", "reference value", "difference", "low", "high", "clear difference", "rows in group", "rows in reference"]]
+    out = out.sort_values("measure", key=lambda m: m.str.contains("adjusted").map({True: 0, False: 1}), kind="stable").reset_index(drop=True)
+
+    summary = pd.DataFrame({"group": names, "rows": [int((groups == n).sum()) for n in names]})
+    if is_share:
+        summary["share"] = [y[groups == n].mean() for n in names]
+    else:
+        summary["mean"] = [y[groups == n].mean() for n in names]
+        summary["median"] = [float(np.median(y[groups == n])) for n in names]
+
+    main = out.iloc[0]
+    main_rows = out[out["measure"] == main["measure"]]
+    headline = {"outcome": outcome, "compared with": str(reference), "measure": main["measure"]}
+    if len(others) == 1:
+        headline[f"difference ({others[0]} minus {reference})"] = round(float(main["difference"]), 3)
+        headline[f"{level:.0%} range"] = f"{main['low']:.3g} to {main['high']:.3g}"
+        headline["clear difference"] = bool(main["clear difference"])
+    else:
+        headline["groups compared with it"] = len(others)
+        headline["clear differences"] = int(main_rows["clear difference"].sum())
+        biggest = main_rows.loc[main_rows["difference"].abs().idxmax()]
+        headline["largest difference"] = f"{biggest['group']}: {biggest['difference']:.3g} ({biggest['low']:.3g} to {biggest['high']:.3g})"
+
+    assumptions = [
+        f"Every group is compared with {reference!r}. A difference is the group minus {reference!r}.",
+        "A difference is called clear when its range does not include zero. An unclear difference is not "
+        "proof of no difference: the range shows how large one could still be.",
+        "This shows that groups differ, not why. Patients were not assigned to groups at random, so anything "
+        "that differs between the groups could be the reason" + (", beyond what was adjusted for." if adjust else "."),
+    ]
+    if is_share:
+        shown = "true" if pd.api.types.is_bool_dtype(values) else repr(positive)
+        assumptions.append(f"The outcome is yes/no, compared as the share that is {shown}, in units of 1 (0.05 is five percentage points).")
+    else:
+        assumptions.append(
+            f"Ranges for means and medians come from redrawing each group from itself {resamples_used} times, "
+            "which makes no assumption about the shape of the data, so it is safe for skewed amounts such as lengths of stay."
+        )
+    if adjust:
+        assumptions.append(
+            "Adjusted for " + ", ".join(adjust) + ": both groups are given the same mix of these before comparing. "
+            "Rows with no counterpart in the other group are left out of the adjusted figure. "
+            "Only averages are adjusted, not medians."
+        )
+    if dropped:
+        assumptions.append(f"{dropped} rows with something missing were left out.")
+
+    sizes = summary.set_index("group")["rows"]
+    small = [str(n) for n in names if sizes[n] < _MIN_ROWS]
+    comparisons = len(others)
+    checks = [
+        Check(
+            "every group has enough rows",
+            not small,
+            f"smallest group has {int(sizes.min())} rows" + (f"; fewer than {_MIN_ROWS} in: {', '.join(small)}. Their ranges will be wide and rough" if small else ""),
+        ),
+        Check(
+            "few enough comparisons to read one by one",
+            comparisons <= 5,
+            f"{comparisons} comparison{'s' if comparisons != 1 else ''}"
+            + (f": by chance alone about {comparisons * (1 - level):.1f} would look clear even if no group differed" if comparisons > 5 else ""),
+        ),
+    ]
+    if is_share:
+        rare = [str(n) for n in names if min(y[groups == n].sum(), (1 - y[groups == n]).sum()) < 5]
+        checks.append(Check("both answers occur in every group", not rare, "fewer than 5 of one answer in: " + ", ".join(rare) if rare else "at least 5 of each answer in every group"))
+    if adjust:
+        worst = min(matched_shares)
+        checks.append(
+            Check(
+                "most rows have a counterpart to be adjusted against",
+                worst >= 0.8,
+                f"{worst:.0%} of rows are in a stratum that both groups share" + ("; the groups overlap too little for adjustment to be trusted" if worst < 0.8 else ""),
+            )
+        )
+    return Result("compare", headline, out, assumptions, checks, details={"groups": summary}, _plotter=_plot)

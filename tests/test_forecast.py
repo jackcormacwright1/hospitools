@@ -353,3 +353,19 @@ def test_chart_labels_can_be_replaced(two_years):
     assert [t.get_text() for t in ax.get_legend().get_texts()] == ["so far", "prediction interval", "forecast", "staff for"]
     with pytest.raises(ValueError, match="no legend entry"):
         result.plot(labels={"actuals": "so far"})
+
+
+def test_a_simpler_method_is_preferred_when_the_best_is_within_noise(two_years, monkeypatch):
+    import sys
+
+    module = sys.modules["hospitools.forecast"]
+    hospital, cut, plain = two_years
+    assert plain.headline["method"] == "regression"  # a clear winner is still chosen
+    regression = module._METHODS["regression"]
+    # a stand-in for a simpler method that is very nearly as good as the regression
+    monkeypatch.setitem(module._METHODS, "smoothing", lambda y, dates, future, ctx: regression(y, dates, future, ctx) + 2.0)
+    result = ht.forecast(hospital.ed_attendances, when="arrived", period_start=hospital.start, period_end=cut, methods=["smoothing", "regression"])
+    backtest = result.details["backtest"].set_index("method")
+    assert backtest.loc["regression", "mean absolute error"] < backtest.loc["smoothing", "mean absolute error"]
+    assert result.headline["method"] == "smoothing" and bool(backtest.loc["smoothing", "chosen"])
+    assert any("within noise" in line for line in result.assumptions)

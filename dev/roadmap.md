@@ -1,7 +1,7 @@
 # Roadmap
 
-Status at the time of writing: `occupancy`, `forecast` and `beds` are merged.
-PyPI has 0.0.1 (column mapping only).
+Status at the time of writing: everything for 0.1.0 is built. What remains is
+the release itself.
 
 ## 0.1.0: a first useful release
 
@@ -13,10 +13,11 @@ table: how full were we, what is coming, how many beds do we need.
 - [x] `forecast` (five methods, holidays, lopsided costs)
 - [x] `beds` (steady and current starts, scenarios, refit ranges)
 - [x] Charts in matplotlib and plotly, brand colours
-- [ ] `compare`: is this group different from that one, and by how much (see new-tools.md)
-- [ ] Example notebook that chains the tools on the synthetic hospital
-- [ ] Documentation pass: every public function has a worked example in its docstring
-- [ ] The short list in refinements.md marked "before 0.1"
+- [x] `compare`: differences between groups as a size and a range
+- [x] Example notebook (`examples/first_look.ipynb`)
+- [x] A worked example in the docstring of every tool, run as a test
+- [x] The items in refinements.md that were marked "before 0.1"
+- [x] Changelog
 - [ ] Release (release-checklist.md)
 
 ## 0.2.0: flow through the front door and theatres

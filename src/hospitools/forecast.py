@@ -35,6 +35,8 @@ _MAX_FOLDS = 6
 _BUILT_IN = ("recent average", "smoothing", "regression")
 _OPTIONAL = {"boosting": ("sklearn", "scikit-learn", "boosting"), "prophet": ("prophet", "prophet", "prophet")}
 _HOW = ("count", "sum", "mean", "last")
+_SIMPLEST_FIRST = ("recent average", "smoothing", "regression", "boosting", "prophet")
+_CLEAR_MARGIN = 0.03  # a more complicated method has to beat a simpler one by this much to be chosen
 
 
 # ---- turning a table into a regular series ---------------------------------------------------
@@ -460,6 +462,8 @@ def forecast(
         ``"smoothing"``, ``"regression"``). ``"all"`` adds ``"boosting"`` and
         ``"prophet"`` if scikit-learn and prophet are installed. Or give a
         list of names; a single name uses that method without a contest.
+        The method that did best in the backtest is used, unless a simpler
+        one came within 3% of it, in which case the simpler one is.
     holidays
         ``"england"`` for bank holidays in England and Wales, a list of dates,
         or a dictionary of named lists (each name gets its own effect).
@@ -482,6 +486,20 @@ def forecast(
         ``.to_frame()`` holds the history and the forecast with its interval;
         ``.details["backtest"]`` compares the methods that were tried, and
         ``.details["holidays"]`` gives the holiday effects when they are used.
+
+    Examples
+    --------
+    >>> import hospitools as ht
+    >>> hospital = ht.synthetic.make_hospital(seed=1, days=200)
+    >>> result = ht.forecast(hospital.ed_attendances, when="arrived", name="ED attendances",
+    ...                      holidays="england", period_end=hospital.end)
+    >>> next_four_weeks = result.to_frame().query("kind == 'forecast'")
+    >>> methods_tried = result.details["backtest"]
+
+    Beds occupied are a level, not a count, so they are averaged:
+
+    >>> occupied = ht.occupancy(hospital.spells, period_start=hospital.start).to_frame()
+    >>> result = ht.forecast(occupied, when="time", value="occupied", how="mean", horizon=14)
     """
     if freq not in _SEASON:
         raise ValueError("freq must be 'h' (hourly), 'D' (daily) or 'W' (weekly)")
@@ -528,7 +546,9 @@ def forecast(
         mae = {n: float(np.abs(e).mean()) for n, e in errors.items()}
         held = {n: _held_out(e, level, under_cost) for n, e in errors.items()}
         score = {n: held[n][1] for n in names} if weighted else mae
-        method = min(names, key=lambda n: score[n])
+        best = min(names, key=lambda n: score[n])
+        # the simplest method that is within a whisker of the best: a 1% win in a backtest is noise
+        method = next(n for n in _SIMPLEST_FIRST if n in names and score[n] <= score[best] * (1 + _CLEAR_MARGIN))
         chosen_errors = errors[method]
         coverage = held[method][0]
         folds = len(chosen_errors)
@@ -545,7 +565,7 @@ def forecast(
             backtest.insert(3, "cost when planning", [held[n][1] for n in names])
     else:
         # too little history to test anything: use the simplest method asked for, and its one-step misses
-        method, folds, coverage = names[0] if len(names) == 1 else "recent average", 0, float("nan")
+        method, folds, coverage, best = names[0] if len(names) == 1 else "recent average", 0, float("nan"), None
         lag = 4 * _SEASON[freq]
         chosen_errors = np.array(
             [y[t] - _recent_average(y[:t], dates[:t], dates[t : t + 1], ctx)[0] for t in range(lag, len(y))]
@@ -614,6 +634,11 @@ def forecast(
         + ("and widens with distance because the misses did." if widens else "and is the same width at every step: "
            "the misses did not grow with distance.")
     )
+    if best is not None and best != method:
+        assumptions.append(
+            f"{best} did best in the backtest, but by less than {_CLEAR_MARGIN:.0%}, which is within noise, "
+            f"so the simpler {method} was used."
+        )
     if weighted:
         assumptions.append(
             f"Forecasting one too few is taken to cost {under_cost:g} times as much as one too many, so the plan "
