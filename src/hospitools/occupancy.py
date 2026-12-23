@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 
 from hospitools.columns import ColumnError, check_interval, resolve_columns
+from hospitools.charts import Chart, Layer
 from hospitools.results import Check, Result
 
 
@@ -16,17 +17,15 @@ def _census(starts: np.ndarray, ends: np.ndarray, times: np.ndarray) -> np.ndarr
     return begun - finished
 
 
-def _plot(result: Result, ax) -> None:
+def _plot(result: Result) -> Chart:
     table = result.table
+    chart = Chart(title="Bed occupancy", ylabel="beds occupied")
     if "group" in table.columns:
-        for name, part in table.groupby("group", sort=True):
-            ax.plot(part["time"], part["occupied"], label=str(name))
-        ax.legend(frameon=False)
+        for i, (name, part) in enumerate(table.groupby("group", sort=True)):
+            chart.layers.append(Layer("line", str(name), part["time"], part["occupied"], colour=i))
     else:
-        ax.plot(table["time"], table["occupied"])
-    ax.set_ylabel("beds occupied")
-    ax.set_xlabel("")
-    ax.set_title("Bed occupancy")
+        chart.layers.append(Layer("line", "occupied", table["time"], table["occupied"], colour=0))
+    return chart
 
 
 def occupancy(
@@ -164,4 +163,4 @@ def occupancy(
             f"{len(settled)} counts used for the headline figures",
         )
     )
-    return Result("occupancy", headline, out, assumptions, checks, _plot)
+    return Result("occupancy", headline, out, assumptions, checks, _plotter=_plot)

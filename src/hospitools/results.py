@@ -13,6 +13,8 @@ from typing import Any
 
 import pandas as pd
 
+from hospitools.charts import draw
+
 
 @dataclass(frozen=True)
 class Check:
@@ -39,6 +41,9 @@ class Result:
         What the tool assumed, in plain words.
     checks
         What the tool checked, and whether each check passed.
+    details
+        Extra tables some tools provide, by name (for example a forecaster's
+        comparison of the models it tried).
     """
 
     tool: str
@@ -46,6 +51,7 @@ class Result:
     table: pd.DataFrame
     assumptions: list[str] = field(default_factory=list)
     checks: list[Check] = field(default_factory=list)
+    details: dict[str, pd.DataFrame] = field(default_factory=dict, repr=False)
     _plotter: Callable[..., Any] | None = field(default=None, repr=False)
 
     def summary(self) -> pd.DataFrame:
@@ -71,18 +77,42 @@ class Result:
         """True if every check passed."""
         return all(c.passed for c in self.checks)
 
-    def plot(self, ax=None):
-        """Draw the standard chart for this result. Needs matplotlib."""
+    def plot(self, ax=None, title=None, xlabel=None, ylabel=None, labels=None, backend=None, colours=None):
+        """Draw the standard chart for this result.
+
+        Parameters
+        ----------
+        ax
+            A matplotlib axes to draw on. Leave out and a new figure is made.
+        title, xlabel, ylabel
+            Replace the chart's own title and axis labels.
+        labels
+            Rename entries in the legend: ``{"observed": "Attendances so far"}``.
+        backend
+            ``"matplotlib"`` for a still picture, ``"plotly"`` for an
+            interactive chart you can zoom and switch lines off in. Leave out
+            to use the setting from ``hospitools.set_style``.
+        colours
+            A colour scheme for this chart only: a list of hex codes or colour
+            names, used in order.
+
+        Returns the matplotlib axes or the plotly figure, so anything else
+        about the chart can be changed afterwards in the usual way.
+        """
         if self._plotter is None:
             raise NotImplementedError(f"{self.tool} has no standard chart")
-        try:
-            import matplotlib.pyplot as plt
-        except ImportError as err:  # pragma: no cover - depends on the environment
-            raise ImportError("plotting needs matplotlib: pip install 'hospitools[plot]'") from err
-        if ax is None:
-            _, ax = plt.subplots(figsize=(9, 4))
-        self._plotter(self, ax)
-        return ax
+        chart = self._plotter(self)
+        if labels:
+            names = [layer.label for layer in chart.layers]
+            unknown = sorted(set(labels) - set(names))
+            if unknown:
+                raise ValueError(f"no legend entry called {unknown}; this chart has {names}")
+            for layer in chart.layers:
+                layer.label = labels.get(layer.label, layer.label)
+        chart.title = chart.title if title is None else title
+        chart.xlabel = chart.xlabel if xlabel is None else xlabel
+        chart.ylabel = chart.ylabel if ylabel is None else ylabel
+        return draw(chart, backend=backend, colours=colours, ax=ax)
 
     def __repr__(self) -> str:
         lines = [f"<hospitools result: {self.tool}>"]

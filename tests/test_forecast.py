@@ -1,0 +1,355 @@
+import matplotlib
+
+matplotlib.use("Agg")
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import hospitools as ht
+
+WEEKDAY_COUNTS = [10, 8, 7, 7, 9, 4, 3]  # Monday to Sunday
+
+
+def patterned_events(weeks=12, start="2026-01-05"):  # 5 January 2026 is a Monday
+    days = pd.date_range(start, periods=7 * weeks, freq="D")
+    rows = [day + pd.Timedelta(hours=9) for day in days for _ in range(WEEKDAY_COUNTS[day.day_of_week])]
+    return pd.DataFrame({"arrived": rows})
+
+
+@pytest.fixture(scope="module")
+def two_years():
+    hospital = ht.synthetic.make_hospital(seed=1, days=758)
+    cut = hospital.start + pd.Timedelta(days=730)
+    result = ht.forecast(hospital.ed_attendances, when="arrived", period_start=hospital.start, period_end=cut)
+    return hospital, cut, result
+
+
+def test_rows_are_counted_per_day():
+    result = ht.forecast(patterned_events(), when="arrived", horizon=7)
+    observed = result.to_frame().query("kind == 'observed'")
+    assert len(observed) == 84
+    assert observed["value"].iloc[:7].tolist() == WEEKDAY_COUNTS
+    assert observed["time"].iloc[0] == pd.Timestamp("2026-01-05")
+
+
+def test_a_perfectly_regular_pattern_is_forecast_exactly():
+    result = ht.forecast(patterned_events(), when="arrived", horizon=14)
+    ahead = result.to_frame().query("kind == 'forecast'")
+    assert ahead["time"].iloc[0] == pd.Timestamp("2026-03-30")  # the day after the history ends
+    assert ahead["value"].tolist() == pytest.approx(WEEKDAY_COUNTS * 2)
+    assert (ahead["upper"] - ahead["lower"]).max() == pytest.approx(0, abs=1e-6)
+    assert result.headline["typical miss (mean absolute error)"] == pytest.approx(0, abs=1e-6)
+    assert result.ok
+
+
+def test_days_with_no_rows_count_as_zero_inside_the_period():
+    events = patterned_events()
+    events = events[events["arrived"].dt.day_of_week != 6]  # nothing ever happens on a Sunday
+    result = ht.forecast(events, when="arrived", horizon=7, period_end="2026-03-30")
+    observed = result.to_frame().query("kind == 'observed'")
+    assert len(observed) == 84
+    assert observed["value"].iloc[6] == 0
+    assert result.to_frame().query("kind == 'forecast'")["value"].iloc[6] == pytest.approx(0, abs=1e-6)
+
+
+def test_value_column_is_added_up():
+    days = pd.date_range("2026-01-05", periods=56, freq="D")
+    table = pd.DataFrame({"date": days.repeat(2), "beds": 5.0})
+    result = ht.forecast(table, when="date", value="beds", horizon=7)
+    assert result.to_frame().query("kind == 'observed'")["value"].eq(10.0).all()
+    assert result.to_frame().query("kind == 'forecast'")["value"].tolist() == pytest.approx([10.0] * 7)
+    assert any("added up" in line for line in result.assumptions)
+
+
+def test_weekly_uses_whole_weeks_only():
+    events = patterned_events(weeks=20, start="2026-01-07")  # starts on a Wednesday
+    result = ht.forecast(events, when="arrived", freq="W", horizon=4)
+    observed = result.to_frame().query("kind == 'observed'")
+    assert (observed["time"].dt.day_of_week == 0).all()
+    assert observed["time"].iloc[0] == pd.Timestamp("2026-01-12")
+    assert observed["value"].eq(sum(WEEKDAY_COUNTS)).all()
+    ahead = result.to_frame().query("kind == 'forecast'")
+    assert len(ahead) == 4
+    assert ahead["value"].tolist() == pytest.approx([sum(WEEKDAY_COUNTS)] * 4)
+
+
+def test_recovers_the_synthetic_hospital(two_years):
+    hospital, cut, result = two_years
+    assert result.ok
+    assert result.headline["method"] == "regression"  # two years of data: weekday, season and trend are all visible
+    # attendances are Poisson with mean 300, so no method can miss by much less than 0.8 * sqrt(300) = 13.8 on average
+    assert result.headline["typical miss (mean absolute error)"] < 1.15 * 0.8 * np.sqrt(300)
+    assert result.headline["90% interval coverage in backtest"] == pytest.approx(0.9, abs=0.07)
+    backtest = result.details["backtest"]
+    assert backtest["chosen"].sum() == 1
+    assert set(backtest["method"]) == {"recent average", "smoothing", "regression"}
+
+
+def test_forecast_matches_what_happened_next(two_years):
+    hospital, cut, result = two_years
+    ed = hospital.ed_attendances
+    actual = ed[ed["arrived"] >= cut].groupby(ed["arrived"].dt.normalize()).size().to_numpy()
+    ahead = result.to_frame().query("kind == 'forecast'")
+    assert len(actual) == len(ahead) == 28
+    assert np.abs(actual - ahead["value"]).mean() < 18
+    inside = np.mean((actual >= ahead["lower"]) & (actual <= ahead["upper"]))
+    assert inside >= 0.75
+
+
+def test_forecast_recovers_the_weekday_pattern(two_years):
+    hospital, cut, result = two_years
+    ahead = result.to_frame().query("kind == 'forecast'")
+    by_weekday = ahead.groupby(ahead["time"].dt.day_of_week)["value"].mean()
+    truth = hospital.truth["ed_weekday_multiplier"]
+    mean_multiplier = np.mean(list(truth.values()))
+    assert by_weekday[0] / by_weekday.mean() == pytest.approx(truth["Mon"] / mean_multiplier, abs=0.02)
+    assert by_weekday[5] / by_weekday.mean() == pytest.approx(truth["Sat"] / mean_multiplier, abs=0.02)
+
+
+def test_short_history_is_used_but_flagged():
+    result = ht.forecast(patterned_events(weeks=6), when="arrived", horizon=28)
+    assert result.headline["method"] == "recent average"
+    assert not result.ok
+    failed = result.diagnostics().query("not passed")
+    assert failed["check"].tolist() == ["enough history to test the methods"]
+    assert len(result.to_frame().query("kind == 'forecast'")) == 28
+
+
+def test_a_gap_in_the_data_is_flagged():
+    events = patterned_events(weeks=16)
+    gap = (events["arrived"] >= "2026-03-02") & (events["arrived"] < "2026-03-14")
+    result = ht.forecast(events[~gap], when="arrived", horizon=7)
+    failed = result.diagnostics().query("not passed")["check"].tolist()
+    assert "no long gaps in the data" in failed
+
+
+def test_counts_are_never_forecast_below_zero():
+    rng = np.random.default_rng(0)
+    days = pd.date_range("2026-01-05", periods=140, freq="D")
+    table = pd.DataFrame({"date": days, "n": rng.poisson(0.4, size=140).astype(float)})
+    ahead = ht.forecast(table, when="date", value="n", horizon=14).to_frame().query("kind == 'forecast'")
+    assert (ahead[["value", "lower", "upper"]] >= 0).all().all()
+
+
+def test_result_interface(two_years):
+    _, _, result = two_years
+    assert isinstance(result, ht.Result)
+    assert list(result.to_frame().columns) == ["time", "kind", "value", "lower", "upper"]
+    assert "forecast" in repr(result)
+    ax = result.plot()
+    assert len(ax.lines) == 2
+
+
+def test_errors():
+    events = patterned_events()
+    with pytest.raises(ValueError, match="freq"):
+        ht.forecast(events, when="arrived", freq="M")
+    with pytest.raises(ValueError, match="under_cost"):
+        ht.forecast(events, when="arrived", under_cost=0)
+    with pytest.raises(ValueError, match="needs a value column"):
+        ht.forecast(events, when="arrived", how="mean")
+    with pytest.raises(ValueError, match="unknown method"):
+        ht.forecast(events, when="arrived", methods=["arima"])
+    with pytest.raises(ValueError, match="holidays"):
+        ht.forecast(events, when="arrived", holidays="narnia")
+    with pytest.raises(ValueError, match="horizon"):
+        ht.forecast(events, when="arrived", horizon=0)
+    with pytest.raises(ValueError, match="level"):
+        ht.forecast(events, when="arrived", level=1.5)
+    with pytest.raises(ht.ColumnError, match="at least 28 days"):
+        ht.forecast(patterned_events(weeks=2), when="arrived")
+    with pytest.raises(ht.ColumnError, match="looked for column 'date'"):
+        ht.forecast(events, when="date")
+    with pytest.raises(ht.ColumnError, match="not numbers"):
+        ht.forecast(events.assign(n="lots"), when="arrived", value="n")
+    with pytest.raises(ht.ColumnError, match="period_end"):
+        ht.forecast(events, when="arrived", period_start="2026-03-01", period_end="2026-02-01")
+
+
+# ---- any series, not only counts ---------------------------------------------------------------
+
+
+def test_a_level_is_averaged_not_added_up():
+    days = pd.date_range("2026-01-05", periods=56, freq="D")
+    table = pd.DataFrame({"at": days.repeat(2) + pd.Timedelta(hours=8), "beds": np.tile([500.0, 520.0], 56)})
+    table = table[table["at"].dt.normalize() != "2026-01-20"]  # one day with no readings
+    result = ht.forecast(table, when="at", value="beds", how="mean", horizon=7, name="beds occupied")
+    observed = result.to_frame().query("kind == 'observed'")
+    assert observed["value"].eq(510.0).all()  # the empty day is filled in, not counted as zero
+    assert result.to_frame().query("kind == 'forecast'")["value"].tolist() == pytest.approx([510.0] * 7)
+    assert "forecast total" not in result.headline  # a total of a level means nothing
+    assert result.headline["series"] == "beds occupied (day by day)"
+    assert any("1 days had no rows" in line for line in result.assumptions)
+
+
+def test_last_takes_the_latest_reading():
+    days = pd.date_range("2026-01-05", periods=56, freq="D")
+    table = pd.DataFrame({"at": days.repeat(2) + pd.to_timedelta(np.tile([8, 20], 56), unit="h"), "list": np.tile([90.0, 100.0], 56)})
+    observed = ht.forecast(table, when="at", value="list", how="last", horizon=7).to_frame().query("kind == 'observed'")
+    assert observed["value"].eq(100.0).all()
+
+
+def test_hourly_pattern_is_forecast_exactly():
+    hours = pd.date_range("2026-01-05", periods=24 * 7 * 10, freq="h")
+    per_hour = 2 + hours.hour % 5 + (hours.day_of_week == 0) * 3
+    table = pd.DataFrame({"hour": hours, "arrivals": per_hour.astype(float)})
+    result = ht.forecast(table, when="hour", value="arrivals", freq="h")
+    ahead = result.to_frame().query("kind == 'forecast'")
+    assert len(ahead) == 168
+    assert ahead["time"].iloc[0] == pd.Timestamp("2026-03-16 00:00")
+    assert ahead["value"].tolist() == pytest.approx(per_hour[:168].tolist(), abs=1e-6)
+    assert "forecast mean per hour" in result.headline
+
+
+def test_hourly_leaves_out_the_unfinished_hour():
+    events = patterned_events(weeks=6)
+    events = pd.concat([events, pd.DataFrame({"arrived": [pd.Timestamp("2026-02-16 00:20")]})])
+    observed = ht.forecast(events, when="arrived", freq="h").to_frame().query("kind == 'observed'")
+    assert observed["time"].iloc[-1] == pd.Timestamp("2026-02-15 23:00")
+
+
+def test_an_unfinished_last_day_is_flagged():
+    hospital = ht.synthetic.make_hospital(seed=2, days=120)
+    ed = hospital.ed_attendances
+    part = ed[ed["arrived"] < hospital.start + pd.Timedelta(days=100, hours=13)]
+    failed = ht.forecast(part, when="arrived", horizon=14).diagnostics().query("not passed")
+    assert failed["check"].tolist() == ["the last day is complete"]
+    assert "period_end='2025-07-10'" in failed["detail"].iloc[0]
+    whole = ed[ed["arrived"] < hospital.start + pd.Timedelta(days=100)]
+    assert ht.forecast(whole, when="arrived", horizon=14).ok
+
+
+# ---- holidays ---------------------------------------------------------------------------------
+
+
+def test_bank_holiday_calendar():
+    days = ht.calendars.bank_holidays(2026, 2028)
+    got = {year: part.dt.strftime("%d %b").tolist() for year, part in days["date"].groupby(days["date"].dt.year)}
+    assert got[2026] == ["01 Jan", "03 Apr", "06 Apr", "04 May", "25 May", "31 Aug", "25 Dec", "28 Dec"]
+    assert got[2027] == ["01 Jan", "26 Mar", "29 Mar", "03 May", "31 May", "30 Aug", "27 Dec", "28 Dec"]
+    assert got[2028] == ["03 Jan", "14 Apr", "17 Apr", "01 May", "29 May", "28 Aug", "25 Dec", "26 Dec"]
+    one_offs = set(ht.calendars.bank_holidays(2020, 2023)["date"].dt.strftime("%Y-%m-%d"))
+    assert {"2020-05-08", "2022-06-02", "2022-06-03", "2022-09-19", "2023-05-08"} <= one_offs
+    assert "2020-05-04" not in one_offs and "2022-05-30" not in one_offs
+    groups = ht.calendars.holiday_groups(2026, 2027)
+    assert pd.Timestamp("2027-12-25") in groups["Christmas Day"]  # a Saturday: still Christmas in A&E
+    assert len(groups["bank holiday"].intersection(groups["Christmas Day"])) == 0
+
+
+def test_a_holiday_effect_is_learned_and_applied():
+    events = patterned_events(weeks=16)  # 5 January to 26 April 2026
+    past = pd.to_datetime(["2026-01-28", "2026-02-19", "2026-03-10", "2026-04-03"])
+    coming = pd.Timestamp("2026-04-29")  # a Wednesday, usually 7
+    on_holiday = events[events["arrived"].dt.normalize().isin(past)]
+    halved = events.drop(on_holiday.groupby(on_holiday["arrived"].dt.normalize()).head(4).index)  # 8 becomes 4, 7 becomes 3...
+    result = ht.forecast(halved, when="arrived", horizon=7, holidays=[*past, coming], methods=["recent average"])
+    effects = result.details["holidays"]
+    assert effects["days in history"].tolist() == [4] and effects["days in forecast"].tolist() == [1]
+    assert effects["effect"].iloc[0] == pytest.approx(-48.0, abs=8)
+    ahead = result.to_frame().query("kind == 'forecast'").set_index("time")["value"]
+    assert ahead[coming] == pytest.approx(7 * (1 + effects["effect"].iloc[0] / 100), abs=0.01)
+    assert ahead["2026-04-28"] == pytest.approx(8)  # the days around it are untouched
+    assert "holidays" not in ht.forecast(halved, when="arrived", horizon=7).details
+
+
+def test_recovers_the_bank_holiday_effect_in_the_synthetic_hospital():
+    hospital = ht.synthetic.make_hospital(seed=4, days=1461)
+    result = ht.forecast(hospital.ed_attendances, when="arrived", holidays="england", period_start=hospital.start, period_end=hospital.end)
+    effects = result.details["holidays"].set_index("holiday")["effect"]
+    assert effects["bank holiday"] == pytest.approx(100 * (hospital.truth["ed_bank_holiday_multiplier"] - 1), abs=3)
+    assert effects["Christmas Day"] == pytest.approx(100 * (hospital.truth["ed_christmas_day_multiplier"] - 1), abs=6)
+    elective = hospital.spells[hospital.spells["admission_method"] == "elective"]
+    assert not elective["admitted"].dt.normalize().isin(ht.calendars.bank_holidays(2025, 2029)["date"]).any()
+
+
+# ---- which method wins, and what to plan to -----------------------------------------------------
+
+
+def test_under_cost_adds_a_figure_to_plan_to(two_years):
+    hospital, cut, plain = two_years
+    ed = hospital.ed_attendances
+    result = ht.forecast(ed, when="arrived", period_start=hospital.start, period_end=cut, under_cost=3)
+    ahead = result.to_frame().query("kind == 'forecast'")
+    assert "plan" not in plain.to_frame().columns
+    assert (ahead["plan"] > ahead["value"]).all() and (ahead["plan"] < ahead["upper"]).all()
+    assert result.headline["plan-to total"] > result.headline["forecast total"]
+    backtest = result.details["backtest"]
+    assert backtest.loc[backtest["chosen"], "cost when planning"].iloc[0] == backtest["cost when planning"].min()
+    actual = ed[ed["arrived"] >= cut].groupby(ed["arrived"].dt.normalize()).size().to_numpy()
+    assert np.mean(actual > ahead["plan"]) < 0.5  # falling short should now be the rarer outcome
+    cautious = ht.forecast(ed, when="arrived", period_start=hospital.start, period_end=cut, under_cost=1 / 3)
+    below = cautious.to_frame().query("kind == 'forecast'")
+    assert (below["plan"] < below["value"]).all()
+
+
+def test_under_cost_can_change_the_winner():
+    errors = {"steady": np.tile([4.0, -4.0], (4, 8)), "runs low": np.full((4, 16), 3.0)}
+    # "runs low" has the smaller average miss, but all of it is shortfall
+    from hospitools.forecast import _cost
+
+    assert np.abs(errors["runs low"]).mean() < np.abs(errors["steady"]).mean()
+    assert _cost(errors["runs low"], 3) > _cost(errors["steady"], 3)
+
+
+def test_intervals_widen_only_when_the_misses_do(two_years):
+    rng = np.random.default_rng(0)
+    days = pd.date_range("2024-01-01", periods=900, freq="D")
+    walk = pd.DataFrame({"day": days, "list": 500 + np.cumsum(rng.normal(0, 5, size=900))})
+    ahead = ht.forecast(walk, when="day", value="list", how="last", methods="recent average").to_frame().query("kind == 'forecast'")
+    width = (ahead["upper"] - ahead["lower"]).to_numpy()
+    assert width[-1] > 1.3 * width[0]
+    steady = two_years[2].to_frame().query("kind == 'forecast'")
+    assert (steady["upper"] - steady["lower"]).round(6).nunique() == 1
+
+
+def test_methods_can_be_named(two_years, monkeypatch):
+    hospital, cut, _ = two_years
+    one = ht.forecast(hospital.ed_attendances, when="arrived", period_end=cut, methods="smoothing")
+    assert one.headline["method"] == "smoothing"
+    assert one.details["backtest"]["method"].tolist() == ["smoothing"]
+    import sys
+
+    monkeypatch.setattr(sys.modules["hospitools.forecast"], "_installed", lambda name: False)
+    with pytest.raises(ImportError, match=r"pip install 'hospitools\[prophet\]'"):
+        ht.forecast(hospital.ed_attendances, when="arrived", methods=["prophet"])
+    quiet = ht.forecast(patterned_events(), when="arrived", horizon=7, methods="all")
+    assert quiet.details["backtest"]["method"].tolist() == ["recent average", "smoothing", "regression"]
+
+
+def test_boosting(two_years):
+    pytest.importorskip("sklearn")
+    hospital, cut, _ = two_years
+    result = ht.forecast(hospital.ed_attendances, when="arrived", period_start=hospital.start, period_end=cut, methods=["regression", "boosting"], holidays="england")
+    backtest = result.details["backtest"].set_index("method")
+    assert backtest.loc["boosting", "mean absolute error"] < 1.25 * 0.8 * np.sqrt(300)
+    again = ht.forecast(hospital.ed_attendances, when="arrived", period_start=hospital.start, period_end=cut, methods="boosting")
+    assert again.to_frame().equals(
+        ht.forecast(hospital.ed_attendances, when="arrived", period_start=hospital.start, period_end=cut, methods="boosting").to_frame()
+    )
+
+
+def test_prophet(two_years):
+    pytest.importorskip("prophet")
+    hospital, cut, _ = two_years
+    result = ht.forecast(hospital.ed_attendances, when="arrived", period_start=hospital.start, period_end=cut, methods="prophet", holidays="england")
+    assert result.headline["method"] == "prophet"
+    assert result.headline["typical miss (mean absolute error)"] < 1.25 * 0.8 * np.sqrt(300)
+    assert result.ok
+
+
+# ---- charts -----------------------------------------------------------------------------------
+
+
+def test_chart_labels_can_be_replaced(two_years):
+    hospital, cut, _ = two_years
+    result = ht.forecast(hospital.ed_attendances, when="arrived", period_end=cut, name="ED attendances", under_cost=2)
+    ax = result.plot()
+    assert ax.get_ylabel() == "ED attendances per day"
+    assert ax.get_title() == "Forecast of ED attendances per day (regression)"
+    assert [t.get_text() for t in ax.get_legend().get_texts()] == ["observed", "prediction interval", "forecast", "plan to"]
+    ax = result.plot(title="A&E next month", xlabel="date", ylabel="patients", labels={"observed": "so far", "plan to": "staff for"})
+    assert (ax.get_title(), ax.get_xlabel(), ax.get_ylabel()) == ("A&E next month", "date", "patients")
+    assert [t.get_text() for t in ax.get_legend().get_texts()] == ["so far", "prediction interval", "forecast", "staff for"]
+    with pytest.raises(ValueError, match="no legend entry"):
+        result.plot(labels={"actuals": "so far"})
