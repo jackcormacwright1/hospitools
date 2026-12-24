@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 (not yet released)
+## 0.5.0
 
 The emergency department simulator, and the three improvements the 0.4.2
 review put first.

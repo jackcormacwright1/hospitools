@@ -126,7 +126,7 @@ Also left over:
 - Steadier holiday effects when a holiday has been seen once or twice
 - Ranges from refitting, and scenario savings, for the daytime peak in `beds`
 
-## 0.5.0: emergency department (built, not yet released)
+## 0.5.0: emergency department (released)
 
 - [x] `ed` simulator: arrivals by hour of the week, streams, staffing by hour, time in department
 - [x] Ships with `refits`, and with `queue` as its independent check, run every time
