@@ -1,0 +1,496 @@
+"""Build the tutorial notebooks.
+
+Run from the top of the repository after changing a tool:
+
+    python dev/build_notebooks.py
+
+Tutorials are written without their outputs to ``src/hospitools/tutorials``,
+which is what ``hospitools.demo()`` copies out for a user. The first one is
+also run and saved, with its charts, to ``examples/first_look.ipynb`` so that
+it can be read on GitHub.
+"""
+
+from pathlib import Path
+
+import nbformat as nbf
+from nbclient import NotebookClient
+
+ROOT = Path(__file__).resolve().parent.parent
+notebooks = {}
+
+
+def start(name):
+    global nb
+    nb = nbf.v4.new_notebook()
+    nb.metadata["kernelspec"] = {"display_name": "Python 3", "language": "python", "name": "python3"}
+    notebooks[name] = nb
+
+
+def md(text):
+    nb.cells.append(nbf.v4.new_markdown_cell(text.strip()))
+
+
+def code(text):
+    nb.cells.append(nbf.v4.new_code_cell(text.strip()))
+
+
+# ---- 1. a first look --------------------------------------------------------------------------
+
+start("01_first_look.ipynb")
+md("""
+# A first look at hospitools
+
+Four questions an analyst gets asked, answered on a synthetic hospital:
+
+1. How full were we?
+2. What is coming through the front door?
+3. How many beds do we need, and what would change that?
+4. Is this group different from that one?
+
+Nothing here is real patient data. The hospital is generated from known numbers
+(`hospital.truth`), so every answer can be checked against what is true.
+""")
+code("""
+%matplotlib inline
+import pandas as pd
+import hospitools as ht
+
+hospital = ht.synthetic.make_hospital(seed=1, days=730)
+hospital
+""")
+md("""
+The hospital comes as two tables. To use your own data, pass your own table and
+say which columns to use: `ht.occupancy(my_table, start="AdmissionDate", end="DischargeDate")`.
+""")
+code("hospital.spells.head()")
+code("hospital.ed_attendances.head()")
+md("""
+## Every tool answers in the same shape
+
+Whatever you run, you get a result with the same parts:
+
+| Part | What it holds |
+|---|---|
+| `print(result)` | the headline numbers and whether the checks passed |
+| `result.to_frame()` | the full output as a table |
+| `result.assumptions` | what the tool assumed, in plain words |
+| `result.diagnostics()` | what it checked, and what to do about anything that failed |
+| `result.details` | extra tables |
+| `result.plot()` | the standard chart |
+""")
+md("## 1. How full were we?")
+code("""
+occupancy = ht.occupancy(hospital.spells, group="ward_group", period_start=hospital.start)
+print(occupancy)
+occupancy.plot();
+""")
+md("""
+The table holds stays that were already in progress on the first day, so the
+hospital is full from day one. `period_start` tells the tool that. Without it,
+the tool cannot know whether the early days are quiet or just missing their
+long-stay patients, and it says so:
+""")
+code("""
+only_new = hospital.spells[hospital.spells["admitted"] >= hospital.start]
+ht.occupancy(only_new, period_start=hospital.start).diagnostics()
+""")
+md("""
+## 2. What is coming through the front door?
+
+`forecast` tries several methods, tests each on stretches of history it was not
+shown, and uses the one that did best (or a simpler one that did nearly as well).
+""")
+code("""
+attendances = ht.forecast(
+    hospital.ed_attendances,
+    when="arrived",
+    name="ED attendances",
+    holidays="england",
+    period_end=hospital.end,
+)
+print(attendances)
+attendances.plot();
+""")
+code("attendances.details['backtest'].round(2)")
+code("attendances.details['holidays']")
+md("The assumptions are part of the answer. They are written to be pasted into a report:")
+code("""
+for line in attendances.assumptions:
+    print("-", line)
+""")
+md("""
+### When running short costs more than having spare
+
+Staffing to the central forecast means being short half the time. `under_cost=3`
+says one too few is three times as bad as one too many, and adds a `plan` column
+set high enough that falling short happens about a quarter of the time.
+""")
+code("""
+planning = ht.forecast(
+    hospital.ed_attendances, when="arrived", name="ED attendances",
+    holidays="england", under_cost=3, period_end=hospital.end,
+)
+planning.plot(labels={"plan to": "staff for"});
+""")
+md("""
+### Not only counts
+
+Anything that can be laid out by hour, day or week can be forecast. Beds
+occupied are a level, so they are averaged within the day, not added up:
+""")
+code("""
+daily_beds = ht.occupancy(hospital.spells, period_start=hospital.start).to_frame()
+ht.forecast(daily_beds, when="time", value="occupied", how="mean", name="beds occupied", horizon=14)
+""")
+md("""
+## 3. How many beds do we need?
+
+`beds` learns how patients arrive and how long they stay, simulates the year
+ahead a few hundred times, and reads the bed numbers off the result: **core**
+beds are enough on 85% of nights, **escalation** beds on 95%.
+""")
+code("""
+beds = ht.beds(
+    hospital.spells,
+    group="ward_group",
+    split="admission_method",
+    period_start=hospital.start,
+    period_end=hospital.end,
+    target_saving=10,
+    scenarios=[
+        ht.Scenario("3% more admissions", admissions=1.03),
+        ht.Scenario("stays 10% shorter", stay=0.9),
+        ht.Scenario("elderly care stays 10% shorter", stay=0.9, groups="Elderly care"),
+        ht.Scenario("stays of 21+ nights cut to 21", long_stay=(21, 21, 1.0)),
+        ht.Scenario.combine(
+            "growth, then shorter stays from October",
+            ht.Scenario("growth", admissions=1.03),
+            ht.Scenario("shorter stays", stay=0.9, starts="2027-10-01"),
+        ),
+    ],
+)
+print(beds)
+beds.plot();
+""")
+md("""
+The two ranges come from refitting the whole model to reshuffled copies of the
+data. They show how far the answer could move because one year of data is one
+sample of what the hospital can do, which usually matters more than simulation
+noise. `refits=0` turns them off and is faster.
+""")
+code("beds.details['ranges']")
+md("""
+Beds for each group. The groups' own numbers add up to more than the hospital
+needs as a whole, because the groups are not all busy on the same night.
+""")
+code("beds.details['beds']")
+md("""
+What each scenario saves, for the hospital as a whole. Each saving has a range
+of its own: on every refit the hospital is simulated with and without the
+scenario on the same random numbers, so the range is for the saving itself.
+The last column says in what share of the refits the scenario saved at least
+ten beds (`target_saving=10`), which is the figure to take to an investment
+decision.
+""")
+code("""
+saved = beds.details["scenarios"]
+saved[saved["group"] == "all"][["scenario", "core beds", "core beds saved", "core beds saved low", "core beds saved high", "refits saving at least 10 core beds"]]
+""")
+md("""
+### The next four weeks
+
+`start_from="current"` begins with the patients in hospital when the data end,
+instead of a typical day. The first nights are nearly known, and the range opens
+out from there.
+""")
+code("""
+next_month = ht.beds(
+    hospital.spells, split="admission_method", start_from="current", horizon=28,
+    period_start=hospital.start, period_end=hospital.end,
+)
+next_month.plot(title="Beds occupied over the next four weeks");
+""")
+md("""
+## 4. Is this group different from that one?
+
+`compare` gives the size of a difference and a range for it. A difference is
+called clear when the range does not include zero.
+""")
+code("""
+emergency = hospital.spells.dropna(subset=["discharged"])
+emergency = emergency[emergency["admission_method"] == "emergency"]
+emergency = emergency.assign(days=ht.length_of_stay(emergency, "admitted", "discharged"))
+
+stays = ht.compare(emergency, outcome="days", group="ward_group", reference="Medical")
+print(stays)
+stays.to_frame().round(2)
+""")
+code("stays.plot();")
+md("A yes/no outcome is compared as a share. Here, how often each acuity level is admitted, against acuity 3:")
+code("""
+admitted = ht.compare(hospital.ed_attendances, outcome="admitted", group="acuity", reference=3)
+admitted.to_frame().round(3)
+""")
+md("""
+## Did the tools get it right?
+
+Because the hospital is synthetic, the true numbers are known:
+""")
+code("""
+truth = hospital.truth
+medians = truth["los_median_days"]
+found = stays.to_frame().set_index(["group", "measure"])
+pd.DataFrame({
+    "what": ["Elderly care stays longer than Medical (median days)", "Acuity 2 admitted more often than acuity 3", "A bank holiday changes ED attendances by (%)"],
+    "true": [medians[("emergency", "Elderly care")] - medians[("emergency", "Medical")],
+             truth["ed_admit_probability_by_acuity"][2] - truth["ed_admit_probability_by_acuity"][3],
+             100 * (truth["ed_bank_holiday_multiplier"] - 1)],
+    "found": [found.loc[("Elderly care", "median"), "difference"],
+              admitted.to_frame().set_index("group").loc[2, "difference"],
+              attendances.details["holidays"].set_index("holiday").loc["bank holiday", "effect"]],
+}).round(2)
+""")
+md("""
+## Taking a result elsewhere
+
+`result.to_excel("beds.xlsx")` saves the whole result as a workbook: the
+headline, the full table, the assumptions, the checks, how it was run and
+every detail table, each on its own sheet, so the numbers never travel without
+what they rest on. The same record of how a result was run is in
+`result.settings`:
+""")
+code("pd.Series(beds.settings)")
+md("""
+## Charts your way
+
+```python
+result.plot(backend="plotly")                                  # interactive: zoom, hover, hide lines
+result.plot(title="...", ylabel="...", labels={"observed": "so far"})
+ht.set_style(backend="plotly", primary="#005eb8", secondary="#ed8b00")   # once, for every chart
+```
+""")
+nb.metadata["kernelspec"] = {"display_name": "Python 3", "language": "python", "name": "python3"}
+
+# ---- 2. your own table ------------------------------------------------------------------------
+
+start("02_your_own_table.ipynb")
+md("""
+# Using your own table
+
+Every tool takes an ordinary table and asks which columns to use. Nothing has
+to be renamed or reshaped first. This notebook uses the two CSV files in the
+`data` folder next to it, which were written by `hospitools.demo()`. They are
+synthetic: no real patient is in them.
+
+Swap in a file of your own at any point.
+""")
+code("""
+%matplotlib inline
+import pandas as pd
+import hospitools as ht
+
+stays = pd.read_csv("data/stays.csv")
+stays.head()
+""")
+md("""
+## Say which columns to use
+
+The table has its own column names. Pass them by what they are used as:
+""")
+code("""
+full = ht.occupancy(stays, start="admitted", end="discharged", group="ward_group", period_start="2025-01-01")
+full
+""")
+md("""
+Dates read from a CSV arrive as text. The tools read them, and are strict about
+it: a column that could be day-first or month-first is refused, not guessed.
+The message says what to do.
+""")
+code("""
+unclear = pd.DataFrame({"admitted": ["03/04/2026", "05/06/2026"], "discharged": ["04/04/2026", "07/06/2026"]})
+try:
+    ht.occupancy(unclear, start="admitted", end="discharged")
+except ht.ColumnError as problem:
+    print(problem)
+""")
+md("""
+## What a table needs
+
+| Tool | One row per | Columns it asks for |
+|---|---|---|
+| `occupancy` | stay | start, end (empty if still in), optionally a group |
+| `beds` | stay | start, end, optionally a group and a split such as emergency or elective |
+| `forecast` | event, or measurement | a date, optionally a value |
+| `spc` | event, or measurement | a date, optionally a value |
+| `event_times` | stay, wait or pathway | start, end (empty if not finished) |
+| `compare` | anything | an outcome and a group |
+| `queue` | (no table) | an arrival rate and a time taken |
+
+Two things matter more than any other:
+
+- **Keep the rows that have not finished.** Patients still in hospital, and
+  waits still going on, are mostly the long ones. Leave their end empty.
+- **Say when the extract was taken** (`period_end=`) and, for occupancy, when
+  it starts (`period_start=`). Select stays that *overlap* the period, not
+  stays that were admitted in it, or the first weeks will look empty.
+""")
+md("""
+## Read the checks before the answer
+
+Every result says what it checked. A failed check is the tool telling you the
+answer may be wrong, and why.
+""")
+code("""
+admitted_in_period = stays[pd.to_datetime(stays["admitted"]) >= "2025-03-01"]
+short = ht.occupancy(admitted_in_period, start="admitted", end="discharged", period_start="2025-03-01")
+short.diagnostics()
+""")
+md("""
+## Take it away
+
+A result is a table, a chart and a workbook:
+""")
+code("""
+full.to_frame().head()
+""")
+code("""
+full.plot();
+""")
+md("""
+```python
+full.to_excel("occupancy.xlsx")     # every part of the result, one sheet each, with how it was made
+pd.Series(full.settings)            # the arguments, versions and columns used
+```
+
+Run `ht.help()` for the list of tools, and `help(ht.beds)` for any one of them.
+""")
+
+# ---- 3. the rest of the kit -------------------------------------------------------------------
+
+start("03_more_tools.ipynb")
+md("""
+# The rest of the kit
+
+Five more questions, each answered in a few lines.
+""")
+code("""
+%matplotlib inline
+import numpy as np
+import pandas as pd
+import hospitools as ht
+
+hospital = ht.synthetic.make_hospital(seed=1, days=365, scale=0.5)
+stays = hospital.spells
+""")
+md("""
+## Has anything really changed?
+
+Every number moves from week to week. `spc` works out how far this one usually
+moves and marks the weeks that ordinary variation does not explain.
+""")
+code("""
+weekly = ht.spc(hospital.ed_attendances, when="arrived", freq="W", period_end=hospital.end, name="ED attendances a week")
+weekly.plot();
+weekly
+""")
+md("""
+The seasonal wave in this hospital shows up as shifts: weeks in a row above
+or below the year's average. That is the chart working, and one of its checks
+fails to say the same thing another way: neighbouring weeks are too alike for
+the limits to mean much. Whether a shift is news depends on whether you
+expected it.
+
+If you know the date something changed, pass it in `changes=` and each side
+gets its own average and limits. `better="lower"` labels each signal as an
+improvement or a concern.
+""")
+md("""
+## How long does it take, counting the ones not finished yet?
+
+The shortcut is to average the finished stays. That is too short, because the
+patients still in hospital are mostly the long stayers. `event_times` uses
+every row.
+""")
+code("""
+lengths = ht.event_times(stays, start="admitted", end="discharged", group="ward_group", at=[7, 21], period_end=hospital.end)
+lengths.details["summary"].round(2)
+""")
+code("lengths.plot();")
+md("""
+## How full were we, against the beds we have?
+
+Give `occupancy` the beds there are and it adds percentages and how much of
+the time the hospital was full. Capacity can be one number, a number for each
+group, or a table with dates for beds that open and close.
+""")
+code("""
+beds_we_have = pd.DataFrame({
+    "from": [None, "2025-10-01"],      # 280 beds, then 300 from October
+    "capacity": [280, 300],
+})
+full = ht.occupancy(stays, period_start=hospital.start, capacity=beds_we_have, full_at=0.92)
+full
+""")
+md("""
+## What does queueing theory say?
+
+Before simulating anything, `queue` gives the textbook answer: six patients an
+hour, twenty minutes each, three clinicians.
+""")
+code("""
+ht.queue(arrivals=6, service=1/3, servers=3, within=0.25, target=0.9)
+""")
+md("""
+Leave `servers` out to be told how many the target needs. Read its
+assumptions: it assumes a steady arrival rate, which no emergency department
+has. It is a first answer and a check on anything more elaborate.
+""")
+md("""
+## What would we expect if...?
+
+`forecast` can take outside numbers that move the series, as long as you can
+supply their future values: a temperature forecast, a planned number of
+clinics. Here the temperature is made up, to show the shape of the table.
+""")
+code("""
+days = pd.date_range(hospital.start, periods=365 + 28, freq="D")
+rng = np.random.default_rng(1)
+weather = pd.DataFrame({"arrived": days, "temperature": 11 - 7 * np.cos(2 * np.pi * days.day_of_year / 365) + rng.normal(0, 3, len(days))})
+
+with_weather = ht.forecast(hospital.ed_attendances, when="arrived", horizon=28, period_end=hospital.end,
+                           drivers=weather, name="ED attendances")
+with_weather.details["drivers"].T
+""")
+code("with_weather.diagnostics()")
+md("""
+The made-up temperature has nothing to do with these attendances, yet it may
+pass the check "the drivers improve the forecast". It follows the time of
+year, and so do attendances, so with one year of history it stands in for the
+season. The result's assumptions say exactly this. The check makes a driver
+earn its place in a backtest; it cannot tell you why it earned it.
+
+The drivers table needs one row per day covering the whole history **and**
+every day of the forecast. Where the future values come from is up to you.
+For weather, [Open-Meteo](https://open-meteo.com/) offers past weather and
+forecasts in the same format; its free service is for non-commercial use and
+asks for attribution, so check its terms for your use.
+
+A driver's effect is what has gone with it in the past. For weather that is a
+fair guide. For something the hospital sets in response to demand, such as
+staffing, it is not: read the result's assumptions before using it to ask
+"what if we add a member of staff".
+""")
+
+
+# ---- write ------------------------------------------------------------------------------------
+
+if __name__ == "__main__":
+    out = ROOT / "src" / "hospitools" / "tutorials"
+    out.mkdir(exist_ok=True)
+    for name, notebook in notebooks.items():
+        nbf.write(notebook, out / name)
+        print("wrote", out / name)
+    first = nbf.from_dict(notebooks["01_first_look.ipynb"])
+    NotebookClient(first, timeout=900, kernel_name="python3").execute()
+    nbf.write(first, ROOT / "examples" / "first_look.ipynb")
+    print("ran and wrote", ROOT / "examples" / "first_look.ipynb")

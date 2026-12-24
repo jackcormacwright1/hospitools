@@ -369,3 +369,110 @@ def test_a_simpler_method_is_preferred_when_the_best_is_within_noise(two_years, 
     assert backtest.loc["regression", "mean absolute error"] < backtest.loc["smoothing", "mean absolute error"]
     assert result.headline["method"] == "smoothing" and bool(backtest.loc["smoothing", "chosen"])
     assert any("within noise" in line for line in result.assumptions)
+
+
+# ---- drivers: outside numbers with future values supplied -------------------------------------
+
+
+@pytest.fixture(scope="module")
+def driven():
+    """500 days of a count that falls 1.5 for each degree and rises 4 for each member of staff."""
+    rng = np.random.default_rng(3)
+    days = pd.date_range("2025-01-01", periods=500, freq="D")
+    temperature = 10 + 8 * np.cos(2 * np.pi * (np.asarray(days.day_of_year) - 200) / 365.25) + rng.normal(0, 3, 500)
+    staff = rng.integers(4, 8, 500).astype(float)
+    mean = 100 * np.where(np.asarray(days.day_of_week) >= 5, 0.85, 1.0) - 1.5 * (temperature - 10) + 4 * (staff - 5.5)
+    history = pd.DataFrame({"day": days[:472], "n": rng.poisson(mean)[:472]})
+    return history, pd.DataFrame({"day": days, "temperature": temperature, "staff": staff})
+
+
+def test_driver_effects_are_recovered(driven):
+    history, drivers = driven
+    result = ht.forecast(history, "day", "n", horizon=28, drivers=drivers)
+    effects = result.details["drivers"].set_index("driver")
+    assert effects.loc["temperature", "effect per unit"] == pytest.approx(-1.5, abs=0.3)
+    assert effects.loc["staff", "effect per unit"] == pytest.approx(4, abs=1)
+    assert effects["typical miss with the drivers"].iloc[0] < effects["typical miss without them"].iloc[0]
+    passed = {c.name: c.passed for c in result.checks}
+    assert passed["the drivers improve the forecast"] is True and passed["the drivers can be told apart"] is True
+    used = result.details["driver values used"]
+    assert len(used) == 28 and used["staff"].tolist() == drivers["staff"].iloc[472:].tolist()
+    assert result.settings["drivers"] == "temperature, staff"
+
+
+def test_changing_a_future_driver_changes_the_forecast_by_its_effect(driven):
+    history, drivers = driven
+    base = ht.forecast(history, "day", "n", horizon=28, drivers=drivers, methods=["regression"])
+    more = drivers.copy()
+    more.loc[472:, "staff"] += 1
+    changed = ht.forecast(history, "day", "n", horizon=28, drivers=more, methods=["regression"])
+    effect = base.details["drivers"].set_index("driver").loc["staff", "effect per unit"]
+    ahead = lambda r: r.to_frame().query("kind == 'forecast'")["value"].to_numpy()  # noqa: E731
+    assert ahead(changed) - ahead(base) == pytest.approx(effect)
+    # the history is untouched, and the result warns that this is what goes with staffing, not what it causes
+    assert any("rostered when more patients are expected" in line for line in changed.assumptions)
+    assert any("uncertainty is not in the interval" in line for line in changed.assumptions)
+
+
+def test_every_method_can_use_drivers(driven):
+    history, drivers = driven
+    for method in ("recent average", "smoothing", "regression"):
+        with_them = ht.forecast(history, "day", "n", horizon=28, drivers=drivers, methods=[method])
+        without = ht.forecast(history, "day", "n", horizon=28, methods=[method])
+        assert with_them.headline["typical miss (mean absolute error)"] < without.headline["typical miss (mean absolute error)"]
+
+
+def test_a_driver_that_is_noise_fails_its_check(driven):
+    history, drivers = driven
+    noise = drivers[["day"]].assign(noise=np.random.default_rng(9).normal(size=len(drivers)))
+    result = ht.forecast(history, "day", "n", horizon=28, drivers=noise)
+    check = {c.name: c for c in result.checks}["the drivers improve the forecast"]
+    assert check.passed is False and "Leave them out" in check.detail
+
+
+def test_future_values_beyond_the_history_and_drivers_too_alike_are_flagged(driven):
+    history, drivers = driven
+    hot = drivers.copy()
+    hot.loc[480:, "temperature"] = 45.0
+    result = ht.forecast(history, "day", "n", horizon=28, drivers=hot)
+    check = {c.name: c for c in result.checks}["future driver values are within what the history has seen"]
+    assert check.passed is False and "temperature" in check.detail
+    twins = drivers.assign(fahrenheit=drivers["temperature"] * 1.8 + 32)
+    alike = {c.name: c for c in ht.forecast(history, "day", "n", horizon=28, drivers=twins).checks}["the drivers can be told apart"]
+    assert alike.passed is False and "Keep one" in alike.detail
+
+
+def test_drivers_at_a_finer_grain_are_averaged_and_their_date_column_can_be_named(driven):
+    history, drivers = driven
+    daily = ht.forecast(history, "day", "n", horizon=28, drivers=drivers[["day", "temperature"]], methods=["regression"])
+    twice = pd.concat([drivers[["day", "temperature"]].assign(day=drivers["day"] + pd.Timedelta(hours=h), temperature=drivers["temperature"] + d)
+                       for h, d in ((3, -2.0), (15, 2.0))]).rename(columns={"day": "measured"})
+    finer = ht.forecast(history, "day", "n", horizon=28, drivers=twice, drivers_when="measured", methods=["regression"])
+    pd.testing.assert_frame_equal(finer.to_frame(), daily.to_frame())
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        (lambda d: d.iloc[:480], "no value for 20 days.*in the forecast"),
+        (lambda d: d.drop(index=range(100, 103)), "no value for 3 days.*in the history"),
+        (lambda d: d.assign(staff=5.0), "same value throughout the history"),
+        (lambda d: d.rename(columns={"day": "date"}), "Say which column holds its dates"),
+        (lambda d: d.assign(temperature="warm"), "not numbers"),
+        (lambda d: d[["day"]], "nothing else"),
+        (lambda d: d.to_dict("list"), "must be a table"),
+    ],
+)
+def test_drivers_that_cannot_be_used_are_refused_by_name(driven, change, message):
+    history, drivers = driven
+    with pytest.raises(ht.ColumnError, match=message):
+        ht.forecast(history, "day", "n", horizon=28, drivers=change(drivers))
+
+
+def test_forecasts_without_drivers_are_untouched(driven):
+    history, _ = driven
+    result = ht.forecast(history, "day", "n", horizon=28)
+    assert "drivers" not in result.details and result.settings["drivers"] is None
+    assert not [c for c in result.checks if "driver" in c.name]
+    with pytest.raises(ValueError, match="no drivers table was given"):
+        ht.forecast(history, "day", "n", horizon=28, drivers_when="day")

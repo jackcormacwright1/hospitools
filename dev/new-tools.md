@@ -16,12 +16,13 @@ Built in 0.1. Still to add:
 - A before-and-after mode that warns when the two periods cover different seasons.
 - Matching as an alternative to strata when there are many adjustment columns.
 
-### event_times
+### event_times, spc, queue
 
-- **Question:** how long until something happens, when some people have not got there yet?
-- **In:** start and end columns (end empty if not yet), optional group.
-- **Method:** Kaplan-Meier curves, medians and percentiles with ranges; the share still waiting at fixed times. Reuses the weights already in `beds`.
-- **Test:** recovers the length-of-stay medians in the truth from an extract with open stays.
+Built in 0.4.0. Still to add:
+
+- `event_times`: comparing two groups' curves with a range for the difference; competing ways of leaving (treated, removed, died).
+- `spc`: rates over a denominator (p and u charts); a chart of week-to-week changes for numbers that drift; limits that ignore the points already marked.
+- `queue`: service times that vary more or less than the textbook case; a rate that changes through the day.
 
 ### associate
 
@@ -67,14 +68,6 @@ Built in 0.1. Still to add:
 - **In:** appointments with type and outcome.
 - **Method:** demand for first and follow-up slots from referral rates and follow-up ratios, against templates.
 
-### queue
-
-- **Question:** what does queueing theory say, before simulating anything?
-- **In:** an arrival rate, a service time, a number of servers.
-- **Method:** Erlang formulas. Used as a quick answer and as a check on every simulator.
-- **Test:** against published tables.
-
 ## Order
 
-event_times (small, reuses code), then ed and sessions (both
-have earlier models to port), then waiting_list.
+ed and sessions (both have earlier models to port), then waiting_list.

@@ -209,4 +209,6 @@ class Result:
         failed = [c.name for c in self.checks if not c.passed]
         lines.append(f"  checks: {len(self.checks) - len(failed)} of {len(self.checks)} passed")
         lines += [f"  FAILED: {name}" for name in failed]
+        if failed:
+            lines.append("  see .diagnostics() for why, and .assumptions for what was assumed")
         return "\n".join(lines)

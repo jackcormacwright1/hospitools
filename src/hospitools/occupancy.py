@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from hospitools._core import moments, read_intervals, record_settings, to_step
+from hospitools._core import moments, read_capacity, read_intervals, record_settings, to_step
 from hospitools.columns import MISSING_GROUP, ColumnError, copied_rows_check
 from hospitools.charts import Chart, Layer
 from hospitools.results import Check, Result
@@ -29,6 +29,15 @@ def _plot(result: Result) -> Chart:
     return chart
 
 
+def _describe(capacity):
+    """A capacity argument as text, so that a result records exactly what it was given."""
+    if isinstance(capacity, pd.DataFrame):
+        return "; ".join(
+            ", ".join(f"{column}: {'' if pd.isna(value) else value}" for column, value in row.items()) for row in capacity.to_dict("records")
+        )
+    return capacity
+
+
 def occupancy(
     table: pd.DataFrame,
     start: str = "admitted",
@@ -36,6 +45,8 @@ def occupancy(
     group: str | None = None,
     freq: str = "D",
     period_start: str | pd.Timestamp | None = None,
+    capacity=None,
+    full_at: float = 0.92,
 ) -> Result:
     """Count how many stays were in progress at regular times.
 
@@ -57,10 +68,20 @@ def occupancy(
         result of selecting on admission date), early counts are too low and
         the result says so.
 
+    capacity
+        How many beds there are, to get percentages. A number for the whole;
+        ``{"Medical": 120, "Surgical": 80}`` for each group; or a table with a
+        ``capacity`` column and optionally ``from`` (the date each number
+        starts to hold, for beds that open and close) and ``group``.
+    full_at
+        The share occupied that counts as full: 0.92 for 92%. The result says
+        how much of the time occupancy was above it.
+
     Returns
     -------
     Result
-        ``.to_frame()`` has one row per time (and group) with the number occupied.
+        ``.to_frame()`` has one row per time (and group) with the number
+        occupied, and with ``capacity``, the beds given and the percentage.
 
     Examples
     --------
@@ -69,7 +90,14 @@ def occupancy(
     >>> result = ht.occupancy(hospital.spells, group="ward_group", period_start=hospital.start)
     >>> daily = result.to_frame()
     >>> all_passed = result.ok
+
+    Against the beds there are:
+
+    >>> result = ht.occupancy(hospital.spells, period_start=hospital.start, capacity=160)
+    >>> share_of_time_full = result.headline["share of counts above 92%"]
     """
+    if isinstance(full_at, bool) or not isinstance(full_at, (int, float)) or not 0 < full_at <= 1:
+        raise ValueError("full_at must be a share between 0 and 1, such as 0.92")
     step = to_step(freq)
     read = read_intervals(table, start, end, streams={"group": group}, period_start=period_start)
     data, notes = read.data, read.notes
@@ -167,6 +195,22 @@ def occupancy(
                 )
             )
 
+    available = None
+    if capacity is not None:
+        beds_there = read_capacity(capacity, sorted(data["group"].unique()) if group else None)
+        if group and beds_there.by_group:
+            out["capacity"] = np.concatenate([beds_there.at(time_values, name) for name, _ in data.groupby("group", sort=True)])
+            out["percent occupied"] = 100 * out["occupied"] / out["capacity"]
+        elif not group:
+            out["capacity"] = beds_there.at(time_values)
+            out["percent occupied"] = 100 * out["occupied"] / out["capacity"]
+        available = pd.Series(beds_there.at(total.index.to_numpy()), index=total.index)
+        if available.isna().any():
+            raise ColumnError(
+                f"the capacity table starts after the data do: no capacity is given for {available.index[available.isna()][0]:%Y-%m-%d}. "
+                "Add a row for the beds at the start, with 'from' left empty or set to an earlier date"
+            )
+
     headline = {
         "mean occupied": round(float(settled.mean()), 1),
         "peak occupied": int(settled.max()),
@@ -174,6 +218,39 @@ def occupancy(
         "95th percentile occupied": round(float(settled.quantile(0.95)), 1),
         "stays counted": int(len(data)),
     }
+    if available is not None:
+        share = (settled / available.loc[settled.index]).to_numpy()
+        above = share > full_at
+        longest, current = 0, 0
+        for flag in above:
+            current = current + 1 if flag else 0
+            longest = max(longest, current)
+        over = int((share > 1).sum())
+        headline |= {
+            "mean percent occupied": round(100 * float(share.mean()), 1),
+            "peak percent occupied": round(100 * float(share.max()), 1),
+            f"share of counts above {full_at:.0%}": round(float(above.mean()), 3),
+            f"longest run of counts above {full_at:.0%}": longest,
+        }
+        assumptions.append(
+            "Percentages are beds occupied over the beds given as capacity at that moment. With groups they are "
+            + ("worked out for each group, and for the whole against the sum of the groups' beds." if group and beds_there.by_group
+               else "for the whole only, because one figure was given for capacity: give it by group for each group's percentage." if group
+               else "for the whole.")
+        )
+        if freq.upper() == "D":
+            assumptions.append("Counts are at midnight, when a hospital is usually at its emptiest: occupancy through the day runs higher than these percentages.")
+        checks.append(
+            Check(
+                "occupancy never exceeds the beds given",
+                over == 0,
+                "every count is at or below capacity"
+                if over == 0
+                else f"{over} counts are above capacity, by up to {int(np.ceil((settled - available.loc[settled.index]).max()))} beds. Either "
+                "extra beds were open that the capacity leaves out, or the capacity is too low, or the table holds stays "
+                "that were not in these beds",
+            )
+        )
     checks.append(
         Check(
             "enough counts for a stable average",
@@ -185,6 +262,7 @@ def occupancy(
     if copied:
         checks.append(copied)
     settings = record_settings(
-        "occupancy", table, {"start": start, "end": end, "group": group}, freq=str(freq), period_start=period_start
+        "occupancy", table, {"start": start, "end": end, "group": group}, freq=str(freq), period_start=period_start,
+        capacity=_describe(capacity), full_at=full_at,
     )
     return Result("occupancy", headline, out, assumptions, checks, settings=settings, _plotter=_plot)

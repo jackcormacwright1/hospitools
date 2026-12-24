@@ -1,0 +1,236 @@
+# hospitools: what each tool needs and gives
+
+Read START_HERE.md first. This goes through each tool: the question, the table
+it needs, the other things you can tell it, what comes back, and when not to
+trust it.
+
+## every tool
+
+**Your table.** Any pandas DataFrame. Columns are named when you call the
+tool (`start="AdmissionDate"`), so nothing has to be renamed. Extra columns
+are ignored.
+
+**Dates.** Real date columns are best. Text is read if it is unambiguous:
+`2026-04-03` always is. `03/04/2026` is refused unless something in the
+column settles whether the day or the month comes first; the message says how
+to convert it. Numbers are never read as dates.
+
+**The period.** `period_start` is the first moment the table covers and
+`period_end` is when the extract was taken, which is not included. Give both
+when you can. A row with no end is taken to be still open at `period_end`.
+
+**What comes back.** The same kind of result from every tool:
+
+| Part | What it holds |
+|---|---|
+| `print(result)` | the headline numbers, and how many checks passed |
+| `result.to_frame()` | the full output as a table |
+| `result.assumptions` | what was assumed, in sentences you can paste into a report |
+| `result.diagnostics()` | each check, whether it passed, and why not |
+| `result.details` | further tables, by name |
+| `result.plot()` | a chart |
+| `result.to_excel(path)` | all of it in one workbook, with how it was made |
+| `result.settings` | the version, date, arguments and columns used |
+
+**A failed check** means the answer may be wrong and says why. Read the
+checks before the answer.
+
+## occupancy
+
+**Question.** How many beds were occupied over time, and how full was that?
+
+**Table.** One row per stay.
+
+| Column | Needed | Holds |
+|---|---|---|
+| start | yes | when the stay began |
+| end | yes | when it ended; empty if the patient is still in |
+| group | no | ward, specialty or site, to count each separately |
+
+**Other inputs.** `freq="D"` counts at midnight, `"h"` every hour.
+`period_start` should be given. `capacity` is the beds there are: one number,
+a number per group, or a table of beds opening and closing by date. `full_at`
+is the share that counts as full (0.92).
+
+**Gives.** Beds occupied at each time; the mean, peak and 95th percentile; with
+`capacity`, the percentage occupied, the share of time above `full_at` and the
+longest run above it.
+
+**Will not work when**
+- the table was selected on admission date, so stays in progress at the start
+  are missing. A check fails and says so;
+- stays are missing their end because of a recording gap, not because the
+  patient is still in: they are counted as occupying a bed to the end;
+- you ask for hourly counts from dates with no times, or from discharge times
+  that record the paperwork and not the bed.
+
+## forecast
+
+**Question.** How many should we expect over the coming days or weeks, and how
+far could that be out?
+
+**Table.** Either of two shapes.
+
+| Shape | One row per | Columns |
+|---|---|---|
+| events | attendance, admission, referral | a date or time |
+| measurements | day, hour or reading | a date or time, and a number |
+
+**Other inputs.** `freq` is `"h"`, `"D"` or `"W"`. `how` says how rows in one
+step combine: count them, add the number up, average it, or take the latest.
+`horizon` is how far ahead. `holidays="england"` or your own dates.
+`under_cost=3` if falling short costs three times as much as overshooting:
+you then get a figure to plan to as well as the central forecast. `drivers`
+is a second table of outside numbers with their future values (see below).
+
+**Gives.** The forecast with a range at each step; which method was chosen
+and how each did in a backtest on your own history; holiday effects.
+
+**Needs at least** 28 days, 8 weeks, or 4 weeks of hours. With less than about
+twice that, no backtest can be run and the result says the method is untested.
+A yearly pattern needs a full year, and a trend two.
+
+**Drivers.** One row per step, a date column and a column per driver,
+covering the whole history and every step of the forecast. You supply the
+future values. A driver's effect is what has gone with it in the past: a fair
+guide for weather, a poor one for anything the hospital sets in response to
+demand, such as staffing.
+
+**Will not work when**
+- the series has long gaps, or the last day of the extract is incomplete. Both
+  are checked;
+- something is about to change that the history has never seen: a new
+  service, a closure, a change in how things are counted;
+- you want what an intervention would cause. It forecasts what usually
+  follows, nothing more.
+
+## beds
+
+**Question.** How many beds do we need, and what would change that?
+
+**Table.** One row per inpatient stay. A year or more is best.
+
+| Column | Needed | Holds |
+|---|---|---|
+| start | yes | admission date or time |
+| end | yes | discharge; empty if still in hospital. Keep these rows |
+| group | no | what to size beds for separately: ward type, specialty |
+| split | no | patients who arrive differently, usually emergency against elective |
+| a yes/no column | no | marks patients a scenario could divert, such as same-day care |
+
+**Other inputs.** `horizon` in nights. `cover=(0.85, 0.95)` is the share of
+nights the core and the escalation beds should be enough for.
+`start_from="steady"` plans a year; `"current"` starts from the patients in
+hospital today, for the next few weeks. `scenarios` are `ht.Scenario` objects:
+more or fewer admissions, shorter stays, long stays capped, flagged patients
+diverted, for all groups or some, between dates. `refits` (20) gives each
+answer a range. `period_start` and `period_end` should both be given.
+
+**Gives.** Core and escalation beds with ranges; the same by group; what each
+scenario saves, with a range; the simulated occupancy night by night.
+
+**Will not work when**
+- you need beds by time of day. Beds are counted at midnight, when a hospital
+  is emptiest; daytime peaks are higher, and same-day patients never appear;
+- the hospital was full and turning patients away in the period. The model
+  learns from admissions that happened, so demand that never got in is not
+  there;
+- a group has few stays (under 30): its figures are rough, and a check says so;
+- there is under a year of data: no seasonal pattern can be learned;
+- the question is whether a scenario can be achieved. A saving assumes stays
+  really do get 10% shorter.
+
+## spc
+
+**Question.** Has this number really changed, or is it ordinary variation?
+
+**Table.** As for `forecast`: one row per event, or dated measurements.
+
+**Other inputs.** `freq` is `"D"`, `"W"` or `"M"`. `baseline` sets the limits
+from the first so many points. `changes` are dates you know the process
+changed on. `better="lower"` or `"higher"` labels signals as improvement or
+concern. `run` (7) is how many points in a row make a shift or a trend.
+
+**Gives.** Each point with its average and limits, and which of four signals
+it shows.
+
+**Needs** about 15 points to set limits from; 20 or more is better.
+
+**Will not work when**
+- the number drifts by nature, as a waiting list size or a bed count does:
+  each week starts where the last ended, the limits come out too narrow, and
+  signals appear that mean nothing. A check catches this;
+- daily points carry a weekly pattern. Use weeks. Checked;
+- counts are very small (under about five a point). Use a longer step. Checked;
+- the number is a percentage with a changing denominator. Not supported yet.
+
+## event_times
+
+**Question.** How long does it take, when some have not finished yet?
+
+**Table.** One row per stay, wait, referral or pathway.
+
+| Column | Needed | Holds |
+|---|---|---|
+| start | yes | when it began |
+| end | yes | when it ended; empty if it has not |
+| group | no | to give separate figures for each |
+
+**Other inputs.** `unit` is hours, days or weeks. `at=[18, 52]` reports the
+share still waiting at those times. `period_end` is when the extract was
+taken.
+
+**Gives.** Median and quartiles with ranges; the share taking longer than
+each time asked for; the whole curve.
+
+**Will not work when**
+- the unfinished rows were left out of the extract: the answer is then too
+  short and nothing in the table can show it;
+- people leave the table for another reason and look unfinished or vanish:
+  removed from a list, transferred, died. They need handling before or apart;
+- fewer than half have finished: no median is given, and the result says why;
+- things sped up or slowed down during the period: you get the blend.
+
+## compare
+
+**Question.** Is this group different from that one, and by how much?
+
+**Table.** One row per whatever is being compared.
+
+| Column | Needed | Holds |
+|---|---|---|
+| outcome | yes | a number (nights, minutes, cost) or yes/no |
+| group | yes | which group each row belongs to |
+| adjust columns | no | things the groups differ in that should be evened out: age, admission type |
+
+**Other inputs.** `reference` is the group the others are compared with.
+
+**Gives.** The difference in means and medians, or in shares, each with a
+range and whether it is clearly different from none.
+
+**Will not work when**
+- a group is small (under 30 rows): ranges are wide and rough. Checked;
+- the groups differ in ways you did not list. An adjusted difference evens
+  out only what it is given, and is never proof of cause;
+- many groups are compared at once: some will look different by chance, and
+  the result says how many to expect.
+
+## queue
+
+**Question.** How long is the wait, and how many servers does a target need?
+
+**No table.** `arrivals` per unit of time; `service`, how long one takes, in
+the same unit; optionally `servers`, a wait that is acceptable (`within`) and
+the share who should meet it (`target`).
+
+**Gives.** The chance of waiting, the mean wait, the share served within the
+limit, the chance of being turned away where nobody can wait, and the fewest
+servers that meet the target.
+
+**Will not work when**
+- the arrival rate moves through the day, as it does in any emergency
+  department: the busy hours are worse than this says. Use the busy hours'
+  rate, or wait for the simulator;
+- arrivals are booked, not random;
+- the two inputs are in different units. An absurd answer is refused, a
+  merely wrong one is not.

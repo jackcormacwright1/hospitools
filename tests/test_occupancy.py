@@ -122,3 +122,98 @@ def test_errors():
     bad.loc[0, "out"] = pd.Timestamp("2025-12-31")
     with pytest.raises(ht.ColumnError, match="before"):
         ht.occupancy(bad, "in_", "out")
+
+
+# ---- against the beds there are --------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def stays_and_start():
+    hospital = ht.synthetic.make_hospital(seed=1, days=200, scale=0.3)
+    return hospital.spells, hospital.start
+
+
+def test_a_single_number_of_beds_gives_percentages(stays_and_start):
+    stays, start = stays_and_start
+    plain = ht.occupancy(stays, period_start=start)
+    result = ht.occupancy(stays, period_start=start, capacity=160)
+    table = result.to_frame()
+    assert (table["capacity"] == 160).all()
+    assert table["percent occupied"].to_numpy() == pytest.approx(100 * table["occupied"].to_numpy() / 160)
+    assert result.headline["mean percent occupied"] == pytest.approx(100 * plain.headline["mean occupied"] / 160, abs=0.1)
+    assert result.headline["share of counts above 92%"] == pytest.approx((table["occupied"] > 0.92 * 160).mean(), abs=0.001)
+    assert table["occupied"].tolist() == plain.to_frame()["occupied"].tolist()  # the counts themselves do not change
+    assert "capacity" not in plain.to_frame().columns and "mean percent occupied" not in plain.headline
+
+
+def test_the_longest_run_above_full_is_counted(stays_and_start):
+    stays, start = stays_and_start
+    result = ht.occupancy(stays, period_start=start, capacity=160, full_at=0.9)
+    above = (result.to_frame()["occupied"] > 0.9 * 160).to_numpy()
+    longest = max(len(run) for run in "".join("x" if a else " " for a in above).split())
+    assert result.headline["longest run of counts above 90%"] == longest
+
+
+def test_beds_that_open_part_way_through(stays_and_start):
+    stays, start = stays_and_start
+    opened = start + pd.Timedelta(days=100)
+    schedule = pd.DataFrame({"from": [None, opened], "capacity": [150, 170]})
+    table = ht.occupancy(stays, period_start=start, capacity=schedule).to_frame()
+    assert (table.loc[table["time"] < opened, "capacity"] == 150).all() and (table.loc[table["time"] >= opened, "capacity"] == 170).all()
+    with pytest.raises(ht.ColumnError, match="starts after the data do"):
+        ht.occupancy(stays, period_start=start, capacity=pd.DataFrame({"from": [opened], "capacity": [170]}))
+
+
+def test_beds_by_group_give_each_group_a_percentage_and_the_whole_their_sum(stays_and_start):
+    stays, start = stays_and_start
+    beds = {"Elderly care": 70, "Medical": 80, "Surgical": 40}
+    result = ht.occupancy(stays, group="ward_group", period_start=start, capacity=beds)
+    table = result.to_frame()
+    for name, count in beds.items():
+        part = table[table["group"] == name]
+        assert (part["capacity"] == count).all() and part["percent occupied"].to_numpy() == pytest.approx(100 * part["occupied"].to_numpy() / count)
+    whole = ht.occupancy(stays, period_start=start, capacity=190)
+    assert result.headline["mean percent occupied"] == whole.headline["mean percent occupied"]
+    as_table = pd.DataFrame({"group": list(beds), "capacity": list(beds.values())})
+    pd.testing.assert_frame_equal(ht.occupancy(stays, group="ward_group", period_start=start, capacity=as_table).to_frame(), table)
+    # one figure with groups: a percentage for the whole, and none invented for each group
+    one = ht.occupancy(stays, group="ward_group", period_start=start, capacity=190)
+    assert "percent occupied" not in one.to_frame().columns and "mean percent occupied" in one.headline
+    assert any("for the whole only" in line for line in one.assumptions)
+
+
+def test_more_patients_than_beds_fails_a_check(stays_and_start):
+    stays, start = stays_and_start
+    result = ht.occupancy(stays, period_start=start, capacity=150)
+    check = {c.name: c for c in result.checks}["occupancy never exceeds the beds given"]
+    assert check.passed is False and "above capacity" in check.detail and result.headline["peak percent occupied"] > 100
+    assert {c.name: c.passed for c in ht.occupancy(stays, period_start=start, capacity=400).checks}["occupancy never exceeds the beds given"] is True
+
+
+@pytest.mark.parametrize(
+    "bad, message",
+    [
+        (0, "positive number"),
+        ("160", "positive number"),
+        ({"Medical": 80}, "no capacity for"),
+        ({"Elderly care": 70, "Medical": 80, "Surgical": 40, "Paediatric": 10}, "not in the data"),
+        (pd.DataFrame({"beds": [160]}), "column called 'capacity'"),
+        (pd.DataFrame({"capacity": [160], "ward": ["a"]}), "found \\['ward'\\]"),
+        (pd.DataFrame({"from": ["2025-01-01", "2025-01-01"], "capacity": [1, 2]}), "same date"),
+    ],
+)
+def test_capacity_that_cannot_be_used_is_refused_by_name(stays_and_start, bad, message):
+    stays, start = stays_and_start
+    with pytest.raises(ValueError, match=message):
+        ht.occupancy(stays, group="ward_group", period_start=start, capacity=bad)
+
+
+def test_capacity_by_group_needs_a_group_and_is_recorded(stays_and_start):
+    stays, start = stays_and_start
+    with pytest.raises(ValueError, match="needs group="):
+        ht.occupancy(stays, period_start=start, capacity={"Medical": 80})
+    with pytest.raises(ValueError, match="full_at"):
+        ht.occupancy(stays, period_start=start, capacity=160, full_at=92)
+    schedule = pd.DataFrame({"from": [None, "2025-08-01"], "capacity": [150, 170]})
+    settings = ht.occupancy(stays, period_start=start, capacity=schedule).settings
+    assert "150" in settings["capacity"] and "2025-08-01" in settings["capacity"] and settings["full_at"] == 0.92
