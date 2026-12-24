@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.2 (not yet released)
+## 0.4.2
 
 Fixes to 0.4.1. Three of them corrected answers that were wrong with every
 check passing.
