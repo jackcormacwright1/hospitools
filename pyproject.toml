@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hospitools"
-version = "0.4.1.dev0"
+version = "0.4.1"
 description = "Analysis and simulation tools for hospital operations: occupancy, forecasting, bed modelling, control charts, time-to-event, queueing and group comparison."
 readme = "README.md"
 requires-python = ">=3.10"

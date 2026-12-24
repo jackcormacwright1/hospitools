@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.1 (not yet released)
+## 0.4.1
 
 The outputs the roadmap listed after 0.4.0. Nothing that 0.4.0 computed has
 changed; every addition is a new argument at the end of a signature or a new
