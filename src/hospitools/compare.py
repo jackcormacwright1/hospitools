@@ -41,6 +41,11 @@ def _share_difference(a: np.ndarray, b: np.ndarray, z: float) -> tuple[float, fl
     return difference, difference - np.sqrt((pa - la) ** 2 + (ub - pb) ** 2), difference + np.sqrt((ua - pa) ** 2 + (pb - lb) ** 2)
 
 
+def _span(counts) -> int | str:
+    """One number if every comparison used the same, otherwise the fewest and the most."""
+    return min(counts) if len(counts) == 1 else f"{min(counts)} to {max(counts)}"
+
+
 def _bootstrap(a: np.ndarray, b: np.ndarray, statistic, resamples: int, level: float, rng) -> tuple[float, float]:
     """Range for statistic(a) - statistic(b): redraw each group from itself many times and see how far it moves."""
     draws = np.empty(resamples)
@@ -209,8 +214,12 @@ def compare(
         reference = same_text[0]
     others = [name for name in names if name != reference]
 
-    resamples_used = int(max(200, min(resamples, _MAX_DRAWS // max(len(y), 1))))
-    resamples_adjusted = min(resamples_used, _ADJUSTED_RESAMPLES)  # each one refits every stratum, so fewer
+    def redraws(rows_compared: int) -> int:
+        # How many times a comparison is redrawn depends on the two groups in it and on nothing else. It used to
+        # depend on every row in the table, so adding a third group changed the range between the first two.
+        return int(max(200, min(resamples, _MAX_DRAWS // max(rows_compared, 1))))
+
+    used_counts, adjusted_counts = set(), set()
     z = NormalDist().inv_cdf(1 - (1 - level) / 2)
     strata = _strata(data, held).to_numpy() if adjust else None
     # the same rows in a different order must give the same ranges for the same seed
@@ -223,6 +232,11 @@ def compare(
         # each group's random numbers come from its own values, so neither what a group is called nor which other
         # groups are in the table can change its range
         rng = np.random.default_rng([seed, zlib.crc32(np.ascontiguousarray(a, dtype="float64").tobytes())])
+        resamples_used = redraws(len(a) + len(b))
+        resamples_adjusted = min(resamples_used, _ADJUSTED_RESAMPLES)  # each one refits every stratum, so fewer
+        used_counts.add(resamples_used)
+        if adjust:
+            adjusted_counts.add(resamples_adjusted)
         base = {"group": name, "reference": reference, "rows in group": len(a), "rows in reference": len(b)}
         if adjust:
             difference, low, high, matched = _adjusted_difference(
@@ -275,7 +289,7 @@ def compare(
         assumptions.append(f"The outcome is yes/no, compared as the share that is {shown}, in units of 1 (0.05 is five percentage points).")
     else:
         assumptions.append(
-            f"Ranges for means and medians come from redrawing each group from itself {resamples_used} times, "
+            f"Ranges for means and medians come from redrawing each group from itself {_span(used_counts)} times, "
             "which assumes no particular shape for the data and suits skewed amounts such as lengths of stay. "
             "It is approximate: with a small group, or a mean dominated by a handful of extreme values, "
             "the true range is wider than the one shown."
@@ -284,7 +298,7 @@ def compare(
         assumptions.append(
             "Adjusted for " + ", ".join(adjust) + ": both groups are given the same mix of these before comparing. "
             "Rows with no counterpart in the other group are left out of the adjusted figure. "
-            f"Its range comes from redrawing the data {resamples_adjusted} times. "
+            f"Its range comes from redrawing the data {_span(adjusted_counts)} times. "
             "Only averages are adjusted, not medians. Numbers are adjusted for in five bands, so differences "
             "within a band are not removed, and nothing that was not listed is adjusted for at all: "
             "an adjusted difference can still reflect casemix."
@@ -328,7 +342,7 @@ def compare(
     settings = record_settings(
         "compare", table, {"outcome": outcome, "group": group, "adjustment": ", ".join(adjust)},
         reference=str(reference), level=level, resamples=resamples, seed=seed,
-        **({} if is_share else {"resamples used for means and medians": resamples_used}),
-        **({"resamples used for adjusted differences": resamples_adjusted} if adjust else {}),
+        **({} if is_share else {"resamples used for means and medians": _span(used_counts)}),
+        **({"resamples used for adjusted differences": _span(adjusted_counts)} if adjust else {}),
     )
     return Result("compare", headline, out, assumptions, checks, details={"groups": summary}, settings=settings, _plotter=_plot)

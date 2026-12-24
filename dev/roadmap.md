@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.4.1 is on PyPI. 0.4.2 is built and waiting to
+Status at the time of writing: 0.4.2 is on PyPI. 0.4.3 is built and waiting to
 be released. Real-data validation, listed under 0.2.0, is still to begin.
 
 Two rules shape everything below.
@@ -92,7 +92,7 @@ No new questions answered; the ground the simulators will stand on.
 - [x] The shape of a week, by weekday and hour, in `occupancy`
 - [x] `spc` for rates (a count over a denominator) and for numbers that drift
 
-## 0.4.2: review fixes (built, not yet released)
+## 0.4.2: review fixes (released)
 
 - [x] `event_times` gives no figure beyond the time a group was followed for
 - [x] Capacity is checked for each group, not only the whole
@@ -100,6 +100,12 @@ No new questions answered; the ground the simulators will stand on.
 - [x] Hourly changes are kept apart to the hour; one change date on its own is accepted
 - [x] A group called "all" is refused where a result has a row for the whole
 - [x] Random numbers are chosen by a stream's data, never by a name
+
+## 0.4.3: review fixes (built, not yet released)
+
+- [x] An admission type's busy and quiet spells are chosen by its data, not by where its name falls in the alphabet
+- [x] Two wards with the same history get separate random numbers
+- [x] The number of redraws in `compare` depends only on the two groups compared
 
 ## After 0.4.2, from review
 

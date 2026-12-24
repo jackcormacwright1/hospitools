@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.4.3 (not yet released)
+
+Three faults in how random numbers were chosen, left over from the change in
+0.4.2. Two could alter a bed number with every check passing.
+
+### Fixed
+
+- **Renaming an admission type could still change bed numbers when demand had
+  busy and quiet spells.** Each type's spells were drawn in the alphabetical
+  order of the types' names, so "acute" in place of "emergency" swapped them
+  with the elective type's (188 core beds became 181 in the case reported).
+  They are now chosen by the type's own data. The same applied to the busy or
+  quiet year drawn for each type in a refit.
+- **Two wards with the same daily history were simulated in step.** 0.4.2
+  chose a stream's random numbers from its admission days and lengths of
+  stay. Two wards matching on those got the same numbers, filled and emptied
+  together, and their combined requirement was overstated (72 core beds for
+  68 in the case reported). A stream is now identified by every stay's exact
+  start and end. Streams identical to the minute still get separate random
+  numbers, in name order: the one place a name decides anything, and it
+  changes nothing for the hospital as a whole.
+- **Adding an unrelated group to `compare` changed the range between two
+  others.** The number of redraws depended on every row in the table. It now
+  depends only on the two groups being compared, and `.settings` records the
+  fewest and most used.
+
+**Seeded results from `beds` differ from 0.4.2 by simulation noise**, as they
+did between 0.4.1 and 0.4.2, because every stream is identified differently.
+
+### Added
+
+- The reviewer's three tests, as given, in `tests/test_review_043.py`.
+
 ## 0.4.2
 
 Fixes to 0.4.1. Three of them corrected answers that were wrong with every

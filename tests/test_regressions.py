@@ -864,3 +864,58 @@ def test_a_daytime_peak_belongs_to_the_day_its_midnight_begins(data_end, first_p
     first = pd.Timestamp(data_end) + pd.Timedelta(days=1)
     assert first.day_name() == first_peak_day and result.to_frame()["time"].iloc[0] == first
     assert any(f"first daytime peak is for {first_peak_day} {first:%Y-%m-%d}" in line for line in result.assumptions)
+
+
+# ---- found in 0.4.2 (the reviewer's own three tests are in test_review_043.py) ------------------
+
+
+def twin_wards(same_times: bool):
+    days = pd.date_range("2025-01-01", periods=200)
+    one = pd.DataFrame({"admitted": np.repeat(days, 6) + pd.Timedelta(hours=9)})
+    one["discharged"] = one["admitted"] + pd.Timedelta(days=3)
+    one.loc[one["discharged"] >= "2025-07-20", "discharged"] = pd.NaT
+    other = one if same_times else one.assign(admitted=one["admitted"] + pd.Timedelta(minutes=30), discharged=one["discharged"] + pd.Timedelta(minutes=30))
+    return pd.concat([one.assign(ward="North"), other.assign(ward="South")], ignore_index=True)
+
+
+@pytest.mark.parametrize("same_times", [False, True])
+def test_two_wards_with_the_same_history_are_still_two_wards(same_times):
+    # Given the same random numbers, the two fill and empty in step and their peaks always coincide, which
+    # overstates the beds the pair needs. True even when their stays match to the minute.
+    options = dict(period_start="2025-01-01", period_end="2025-07-20", horizon=60, runs=300, refits=0)
+    stays = twin_wards(same_times)
+    grouped = ht.beds(stays, "admitted", "discharged", group="ward", **options)
+    means = grouped.to_frame().pivot(index="time", columns="group", values="mean")
+    assert not means["North"].equals(means["South"])
+    pooled = ht.beds(stays, "admitted", "discharged", **options).details["beds"].iloc[-1]
+    together = grouped.details["beds"].set_index("group").loc["all"]
+    assert abs(together["core beds"] - pooled["core beds"]) <= 1 and abs(together["escalation beds"] - pooled["escalation beds"]) <= 1
+
+
+def test_renaming_wards_that_cannot_be_told_apart_leaves_the_whole_unchanged():
+    # two streams identical to the minute are given different random numbers in name order: the one place a name
+    # decides anything, and it must decide nothing about the hospital as a whole
+    options = dict(period_start="2025-01-01", period_end="2025-07-20", horizon=60, runs=200, refits=4)
+    stays = twin_wards(same_times=True)
+    renamed = stays.assign(ward=stays["ward"].replace({"North": "Zed", "South": "Alpha"}))
+    before, after = ht.beds(stays, "admitted", "discharged", group="ward", **options), ht.beds(renamed, "admitted", "discharged", group="ward", **options)
+    assert before.headline == after.headline
+    pd.testing.assert_frame_equal(before.to_frame().query("group == 'all'"), after.to_frame().query("group == 'all'"))
+
+
+def test_a_refit_range_does_not_depend_on_what_admission_types_are_called(hospital):
+    # each type's busy or quiet year in a refit was drawn in the order the names came in
+    kwargs = dict(split="admission_method", period_start=hospital.start, period_end=hospital.end, runs=80, refits=8, horizon=60)
+    renamed = hospital.spells.assign(admission_method=hospital.spells["admission_method"].astype(object).replace({"emergency": "acute", "elective": "planned"}))
+    before, after = ht.beds(hospital.spells, **kwargs), ht.beds(renamed, **kwargs)
+    assert before.headline == after.headline
+    pd.testing.assert_frame_equal(before.details["ranges"], after.details["ranges"])
+
+
+def test_compare_records_how_many_redraws_each_comparison_used():
+    rng = np.random.default_rng(0)
+    table = pd.DataFrame({"g": np.repeat(["A", "B", "C"], [500, 500, 30000]), "y": rng.exponential(size=31000)})
+    result = ht.compare(table, outcome="y", group="g", reference="A", resamples=2000)
+    assert result.settings["resamples used for means and medians"] == "1311 to 2000"  # the large group is redrawn fewer times
+    small = ht.compare(table.iloc[:1000], outcome="y", group="g", reference="A", resamples=2000)
+    assert small.settings["resamples used for means and medians"] == 2000
