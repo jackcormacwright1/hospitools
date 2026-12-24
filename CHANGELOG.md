@@ -1,5 +1,58 @@
 # Changelog
 
+## 0.5.1 (not yet released)
+
+Six faults found in review of 0.5.0, and two from a review of 0.4.3 that
+reached us late. Each has the reviewer's test, as given, in
+`tests/test_review_050.py` and `tests/test_review_043b.py`.
+
+### Fixed
+
+- **`ed`: a scenario naming `groups` was ignored when `group=` was left out.**
+  It ran, changed nothing and passed every check. It is now refused.
+- **`ed`: a whole stream with no first-seen times was given no time after
+  being seen.** In the reviewer's case its simulated four-hour figure was
+  98% against 71% in the table, with every check passing. Such a stream now
+  borrows every group's times together, and a check fails and names it.
+- **`ed`: a new check sets each group's simulated times beside its own.**
+  The existing check compared only the whole department, which can match
+  while one group is far out.
+- **`ed`: scenario parts were checked one at a time.** Two rises of 50% on
+  the same patients came out as exactly double, not 2.25 times. The limit of
+  doubling now applies to the parts multiplied together, at the top of any
+  range, stream by stream.
+- **`ed`: a scenario with no arrivals raised `IndexError`.** One that leaves
+  too few arrivals to measure a wait from is refused and says why. Taking
+  one stream of several to nothing is still allowed.
+- **`forecast(total=...)` passed its check when there was no range to check
+  against.** With too little history to work out a range for the total, the
+  check "the agreed total is one the history supports" now fails.
+- **`forecast(total=...)` on a history of zeros raised `ZeroDivisionError`.**
+  It is refused: there is no pattern to spread a total over.
+
+- **`compare(adjust=...)`: a third group changed the adjusted difference
+  between two others.** Numbers are adjusted for in five bands, and the
+  bands were fifths of every row in the table. In the reviewer's case, B was
+  0.6 days longer than A at every single age, and adding an unrelated site C
+  turned the adjusted difference into -2.2. The bands are now fifths of the
+  two groups being compared and nothing else, and
+  `.details["adjustment bands"]` gives them for each comparison.
+- **`beds`: a discharge after `period_end` changed the answer.** It was
+  already counted as still in hospital, but its date still reached the
+  random numbers, so an extract frozen at the cut-off and one taken later
+  differed by a bed. Such discharges are now forgotten on reading, and an
+  assumption says how many there were.
+
+### Changed
+
+- Adjusted differences from `compare` change where the table has three or
+  more groups and a number is adjusted for. With two groups they are the
+  same as before.
+
+### Not changed
+
+Every other result that 0.5.0 gave without one of these faults is the same.
+
 ## 0.5.0
 
 The emergency department simulator, and the three improvements the 0.4.2

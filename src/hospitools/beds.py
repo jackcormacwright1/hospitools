@@ -329,6 +329,10 @@ def _prepare(table, start, end, group, split, flags, period_start, period_end):
             data[column] = ALL
     data["day"] = data["start"].dt.normalize()
     data["finished"] = data["end"].notna() & (data["end"] < finish)
+    # A discharge on or after the end of the period had not happened when the period ended. It is forgotten here, so
+    # that an extract taken then and one taken later give the same answer, down to the random numbers drawn.
+    notes["discharged_later"] = int((data["end"].notna() & ~data["finished"]).sum())
+    data.loc[~data["finished"], "end"] = pd.NaT
     out_day = data["end"].dt.normalize().where(data["finished"], finish)
     data["nights"] = (out_day - data["day"]).dt.days
     # the same stays in a different row order must give the same simulation for the same seed
@@ -1103,6 +1107,11 @@ def beds(
     assumptions += notes["columns"]
     if notes["after_end"]:
         assumptions.append(f"{notes['after_end']} stays start on or after {finish:%Y-%m-%d}, the end of the period, and were left out.")
+    if notes["discharged_later"]:
+        assumptions.append(
+            f"{notes['discharged_later']} stays have a discharge on or after {finish:%Y-%m-%d}, the end of the period. They are treated as "
+            "still in hospital then, as they were: nothing after the end of the period is used."
+        )
     for flag, empty in notes["unflagged"].items():
         assumptions.append(f"{empty} rows have no value in {flag!r} and are treated as not flagged.")
 
