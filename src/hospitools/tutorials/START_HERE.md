@@ -15,6 +15,7 @@ assumed, and what it checked.
 | How long do stays or waits take, counting those not finished yet? | `event_times` |
 | Is this ward, site or period different from that one, and by how much? | `compare` |
 | How long is the wait, and how many staff or beds does a target need? | `queue` |
+| What would one more clinician do to time in the emergency department? | `ed` |
 
 ## What you need to bring
 
@@ -26,6 +27,7 @@ One table, in whatever shape and with whatever column names you already have.
 | `forecast`, `spc` | event (an attendance, a fall), or a dated measurement | a date or time; optionally a number |
 | `compare` | anything | an outcome (a number, or yes/no); a group |
 | `queue` | no table | an arrival rate and how long one takes |
+| `ed` | attendance | arrived; left; ideally first seen. You also give the rota, or rough clinician minutes |
 
 Two things matter more than anything else:
 
@@ -50,14 +52,15 @@ makes no connection to anything.
   is not when the bed emptied.
 - **There is too little history.** A forecast needs at least four weeks of
   days; a control chart about fifteen points; a seasonal pattern a full year.
-- **You want beds hour by hour.** The bed simulator works at midnight and can
-  add the rise to the daytime peak, no more.
+- **You want beds hour by hour.** The bed simulator works at midnight, plus
+  the rise to the daytime peak.
 - **You want to know what an intervention would cause.** A forecast or a
   comparison shows what has gone together, not what would happen if you
   changed something. The bed simulator answers "what if" for stays and
   demand only.
-- **Not built yet:** emergency department flow, theatre scheduling, waiting
-  list projections.
+- **Your attendances have no first-seen time.** `ed` then needs both the
+  rota and clinician minutes, and leans on them.
+- **Not built yet:** theatres, waiting lists, clinics.
 
 ## Start
 

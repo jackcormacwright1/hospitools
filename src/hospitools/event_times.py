@@ -14,6 +14,7 @@ from hospitools.results import Check, Result
 
 _UNITS = {"hours": pd.Timedelta(hours=1), "days": pd.Timedelta(days=1), "weeks": pd.Timedelta(days=7)}
 _MIN_EVENTS = 20
+_MIN_FOLLOWED = 10  # a share resting on fewer people than this still being followed is too rough to lean on
 ALL = "all"
 
 
@@ -66,7 +67,20 @@ def _plot(result: Result) -> Chart:
         if len(names) == 1:
             chart.layers.append(Layer("band", "range", part["time"], lower=part["low"], upper=part["high"], colour=0))
         chart.layers.append(Layer("line", str(name), part["time"], part["share still waiting"], colour=i))
+    # stop where the last curve has all but run out: the few longest waits would otherwise squash everything else to the left
+    ends = [_time_reached(curves[curves["group"] == name], "share still waiting", 0.02) for name in names]
+    last = float(curves["time"].max())
+    reach = max((end for end in ends if not np.isnan(end)), default=last) if not any(np.isnan(end) for end in ends) else last
+    if reach * 1.1 < last:
+        chart.x_end = reach * 1.1
     return chart
+
+
+def _followed(length: np.ndarray, happened: np.ndarray, time: float) -> dict:
+    """Where everyone stands at one length of time: still being followed, finished by then, or lost sight of before it."""
+    still = int((length >= time).sum())
+    done = int((happened & (length < time)).sum())
+    return {"still followed": still, "finished before": done, "no longer followed": len(length) - still - done}
 
 
 def event_times(
@@ -150,7 +164,7 @@ def event_times(
         refuse_group_called_all(data["group"], group)
     names = sorted(data["group"].unique()) if group else []
     parts = ([(name, (data["group"] == name).to_numpy()) for name in names] if len(names) > 1 else []) + [(ALL, np.ones(len(data), dtype=bool))]
-    curves, rows, thin, unreached, beyond = [], [], [], [], []
+    curves, rows, thin, unreached, beyond, few, followed = [], [], [], [], [], [], []
     for name, rows_in in parts:
         n, events = int(rows_in.sum()), int(happened[rows_in].sum())
         row = {"group": name, "rows": n, "finished": events, "still waiting": n - events}
@@ -184,6 +198,15 @@ def event_times(
             # the curve's low and high are for the share still waiting, so they carry straight over
             row[f"share longer than {a:g} {unit} low"] = _share_at(curve, "low", a) if known else np.nan
             row[f"share longer than {a:g} {unit} high"] = _share_at(curve, "high", a) if known else np.nan
+            # how many people the figure rests on: those whose wait had reached this length, finished or not
+            standing = _followed(length[rows_in], happened[rows_in], a)
+            row[f"still followed at {a:g} {unit}"] = standing["still followed"]
+            # with nobody lost sight of before this time the share is a plain count of everyone, however few are left
+            if known and standing["no longer followed"] and standing["still followed"] < _MIN_FOLLOWED:
+                few.append(f"{a:g} {unit} in {name!r} ({row[f'still followed at {a:g} {unit}']} still followed)")
+        # the same count along the whole curve, at the times asked about and at even steps to the longest wait seen
+        marks = sorted({float(a) for a in at} | {float(t) for t in np.linspace(0, longest, 6)})
+        followed += [{"group": name, f"time ({unit})": float(f"{t:.4g}")} | _followed(length[rows_in], happened[rows_in], t) for t in marks]
         rows.append(row)
     summary = pd.DataFrame(rows)
     out = pd.concat(curves, ignore_index=True)
@@ -242,10 +265,25 @@ def event_times(
                 "waiting when the extract was taken, so the data cannot say what share are still waiting by then",
             )
         )
+        checks.append(
+            Check(
+                "every share asked for rests on enough people still being followed",
+                not few,
+                f"at least {_MIN_FOLLOWED} people were still being followed at every time asked about"
+                if not few
+                else f"fewer than {_MIN_FOLLOWED} at " + "; ".join(few) + ". The figure is given, but it rests on that handful "
+                "of people: read its range, and see .details['numbers followed']",
+            )
+        )
         assumptions.append(
             "A share still waiting is given only up to the longest time anyone in that group was followed for. Beyond it "
             "the data are silent, unless everyone had finished by then, and no figure is given."
         )
+    assumptions.append(
+        ".details['numbers followed'] shows how many people each part of the curve rests on: those whose wait had "
+        "reached that length (still followed), those who finished before it, and those lost sight of before it because "
+        "the extract was taken while they were still waiting. The far end of a curve always rests on few people."
+    )
     zero = int((length[happened] == 0).sum())
     if zero:
         assumptions.append(f"{zero} rows end at the moment they start and are counted as taking no time.")
@@ -275,7 +313,7 @@ def event_times(
         "event_times", table, {"start": start, "end": end, "group": group}, unit=unit, at=at, level=level,
         period_end=period_end, period_end_used=taken,
     )
-    details = {"summary": summary}
+    details = {"summary": summary, "numbers followed": pd.DataFrame(followed)}
     if open_share:
         details["still waiting, by how long so far"] = _open_table(length[~happened], unit)
     return Result("event_times", headline, out, assumptions, checks, details=details, settings=settings, _plotter=_plot)

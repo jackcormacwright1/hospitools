@@ -43,10 +43,7 @@ Built in 0.4.0. Still to add:
 
 ### ed
 
-- **Question:** what does time in department look like under this demand and this staffing?
-- **In:** attendances with arrival and departure, acuity; a staffing table by hour.
-- **Method:** discrete-event simulation: arrivals by hour of week, streams by acuity, clinicians as the resource, boarding time for admitted patients driven by bed availability. Start from the earlier SimPy model.
-- **Test:** the synthetic ED's time in department is reproduced; adding a clinician at the peak shortens waits by a predictable amount in a simple case with a known queueing answer.
+Built in 0.5.0. What it does not do yet is listed in the roadmap under 0.5.0.
 
 ### sessions
 
@@ -70,4 +67,4 @@ Built in 0.4.0. Still to add:
 
 ## Order
 
-ed and sessions (both have earlier models to port), then waiting_list.
+sessions (an earlier model to port), then waiting_list and clinics.

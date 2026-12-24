@@ -560,6 +560,106 @@ def _by_group(table, group, **arguments):
     )
 
 
+def _add_up(result: Result, total, group, unit, level) -> Result:
+    """Scale a finished forecast so that it meets an agreed total, and so that its groups add up to the whole.
+
+    Nothing is refitted. The whole keeps the shape it was forecast with and is moved up or down to the agreed
+    total; each group then keeps its own shape and its share of each step, and is moved to meet the whole.
+    """
+    table = result.table.copy()
+    ahead = (table["kind"] == "forecast").to_numpy()
+    numbers = [c for c in ("value", "lower", "upper", "plan") if c in table.columns]
+    whole = ahead & (table["group"] == "all").to_numpy() if group else ahead
+    headline, details = dict(result.headline), dict(result.details)
+    assumptions, checks = list(result.assumptions), list(result.checks)
+    free_total = float(table.loc[whole, "value"].sum())
+
+    if total != "whole":
+        factor = float(total) / free_total
+        table.loc[whole, numbers] = table.loc[whole, numbers].to_numpy(dtype=float) * factor
+        headline["forecast total before the agreed total"] = round(free_total, 1)
+        headline["forecast total"] = round(float(total), 1)
+        headline[f"forecast mean per {unit}"] = round(float(table.loc[whole, "value"].mean()), 1)
+        for key in (f"plan-to mean per {unit}", "plan-to total"):
+            if key in headline:
+                headline[key] = round(headline[key] * factor, 1)
+        supported = None
+        if "total" in details:
+            low, high = float(details["total"]["low"].iloc[0]), float(details["total"]["high"].iloc[0])
+            supported = low <= float(total) <= high
+            headline["forecast total range"] = f"{low * factor:,.0f} to {high * factor:,.0f}"
+            details["total"] = details["total"].assign(**{"forecast total": float(total), "low": low * factor, "high": high * factor, "before the agreed total": free_total})
+        checks.append(
+            Check(
+                "the agreed total is one the history supports",
+                bool(supported) if supported is not None else True,
+                f"the history alone gives {free_total:,.0f}"
+                + (
+                    " and no range could be worked out to compare the agreed total with"
+                    if supported is None
+                    else f" ({low:,.0f} to {high:,.0f}), and {float(total):,.0f} was agreed"
+                    + ("" if supported else f": outside that range. The forecast is the agreed figure spread over the {unit}s, not what the history expects")
+                ),
+            )
+        )
+        assumptions.append(
+            f"You gave a total of {float(total):,.0f} for the period ahead. The forecast from the history alone came to {free_total:,.0f}; "
+            f"every {unit} of it, and its range, is multiplied by {factor:.3f} to meet your figure. The pattern from {unit} to {unit} is "
+            "the history's; the level is yours."
+        )
+
+    if group:
+        by_group = details["by group"].copy()
+        refused = by_group.loc[by_group["method"] == "not forecast", "group"].tolist()
+        if refused:
+            raise ColumnError(
+                f"the groups cannot be made to add up, because {', '.join(map(str, refused))} could not be forecast at all "
+                "(see why with total left out, in .details['by group']). Leave those rows out, or merge them into another group"
+            )
+        parts = ahead & ~whole
+        target = table.loc[whole].set_index("time")["value"]
+        added = table.loc[parts].groupby("time")["value"].sum()
+        # where the groups' forecasts for a step come to nothing, there are no shares to split by: use their shares of the period
+        shares = table.loc[parts].groupby("group")["value"].sum()
+        even = shares / shares.sum() if shares.sum() > 0 else pd.Series(1 / len(shares), index=shares.index)
+        times, names = table.loc[parts, "time"], table.loc[parts, "group"]
+        step_total, step_added = target.reindex(times).to_numpy(), added.reindex(times).to_numpy()
+        before = table.loc[parts, "value"].to_numpy(dtype=float)
+        scale = np.where(step_added > 0, step_total / np.where(step_added > 0, step_added, 1.0), np.nan)
+        for column in numbers:
+            old = table.loc[parts, column].to_numpy(dtype=float)
+            table.loc[parts, column] = np.where(step_added > 0, old * scale, step_total * even.reindex(names).to_numpy())
+        after = table.loc[parts].groupby("group")["value"]
+        by_group["forecast total before adding up"] = by_group["forecast total"]
+        by_group["forecast total"] = by_group["group"].map(after.sum()).round(1)
+        by_group[f"forecast mean per {unit}"] = by_group["group"].map(after.mean()).round(1)
+        by_group = by_group.drop(columns="forecast total range")  # it was the range before adding up; each group's range by step is in the table
+        by_group["multiplied by"] = (by_group["forecast total"] / by_group["forecast total before adding up"]).round(3)
+        details["by group"] = by_group
+        headline["sum of the groups' forecast totals"] = round(float(table.loc[parts, "value"].sum()), 1)
+        gap = float(np.abs(table.loc[parts].groupby("time")["value"].sum() - target).max())
+        checks.append(
+            Check(
+                f"the groups add up to the whole in every {unit}",
+                bool(gap <= 1e-6 * max(abs(float(target.sum())), 1.0)),
+                f"the largest difference in any {unit} is {gap:.2g}",
+            )
+        )
+        drift = float(np.nanmax(np.abs(scale - 1))) if np.isfinite(scale).any() else 0.0
+        assumptions.append(
+            f"The groups are made to add up to the whole in every {unit}. The whole is forecast directly, which is the more "
+            f"reliable of the two; each group's forecast and range for a {unit} are multiplied by whatever makes the groups "
+            f"meet it, so every group keeps its share of that {unit}. The largest change to any {unit} was {drift:.1%}. "
+            "The check 'the groups add up to about the whole' shows how far apart they were before."
+        )
+    settings = dict(result.settings) | {"total": total}
+    def plotter(made: Result) -> Chart:
+        drawn = made.table[made.table["group"] == "all"].drop(columns="group") if group else made.table
+        return _plot(Result("forecast", made.headline, drawn, [], []))
+
+    return Result("forecast", headline, table, assumptions, checks, details=details, settings=settings, _plotter=plotter)
+
+
 # ---- backtest, intervals and choosing --------------------------------------------------------
 
 
@@ -653,6 +753,7 @@ def forecast(
     drivers_when: str | None = None,
     changes=None,
     group: str | None = None,
+    total=None,
 ) -> Result:
     """Forecast any series that can be laid out by hour, day or week.
 
@@ -726,6 +827,13 @@ def forecast(
     group
         Name of a column to forecast each value of separately, as well as the
         whole. Every group is forecast by the method that did best for it.
+    total
+        ``"whole"`` makes the groups add up to the forecast of the whole in
+        every day (or hour, or week): each group keeps its share and is
+        scaled to meet it. A number is a total you have agreed for the
+        period ahead, such as a planning figure: the forecast keeps its
+        pattern and is scaled to that total, and with ``group`` the groups
+        are then made to add up to it. Counts and sums only.
 
     Returns
     -------
@@ -764,6 +872,20 @@ def forecast(
     names = _resolve_methods(methods)
     if isinstance(changes, (str, pd.Timestamp, np.datetime64)) or hasattr(changes, "isoformat"):
         changes = [changes]  # one date on its own
+    if total is not None:
+        if isinstance(total, str) and total != "whole":
+            raise ValueError("total must be 'whole', to make the groups add up to the forecast of the whole, or a number: a total you have agreed for the period ahead")
+        if not isinstance(total, str) and (isinstance(total, bool) or not isinstance(total, (int, float, np.integer, np.floating)) or not np.isfinite(total) or total <= 0):
+            raise ValueError(f"total must be 'whole' or a positive number, got {total!r}")
+        if total == "whole" and group is None:
+            raise ValueError("total='whole' makes groups add up to the whole, so it needs group= as well")
+        if how not in ("count", "sum"):
+            raise ValueError(f"only counts and sums add up to a total, and how={how!r} is neither")
+        free = forecast(
+            table, when, value, how, freq, horizon, level, methods, holidays, under_cost, name, period_start, period_end,
+            drivers, drivers_when, changes, group,
+        )
+        return _add_up(free, total, group, _UNIT[freq], level)
     if group is not None:
         return _by_group(
             table, group, when=when, value=value, how=how, freq=freq, horizon=horizon, level=level, methods=methods,

@@ -4,6 +4,7 @@ from hospitools import calendars, synthetic
 from hospitools.beds import beds
 from hospitools.charts import get_style, set_style
 from hospitools.compare import compare
+from hospitools.ed import ed
 from hospitools.columns import ColumnError, check_interval, length_of_stay, resolve_columns
 from hospitools.event_times import event_times
 from hospitools.forecast import forecast
@@ -14,7 +15,7 @@ from hospitools.scenarios import Scenario
 from hospitools.results import Check, Result
 from hospitools.spc import spc
 
-__version__ = "0.4.3"
+__version__ = "0.5.0.dev0"
 
 __all__ = [
     "Check",
@@ -26,6 +27,7 @@ __all__ = [
     "check_interval",
     "compare",
     "demo",
+    "ed",
     "event_times",
     "forecast",
     "get_style",

@@ -62,12 +62,15 @@ def test_help_names_every_tool(capsys):
 
 def test_demo_writes_notebooks_and_data_that_the_tools_can_read(tmp_path, capsys):
     folder = ht.demo(tmp_path / "new" / "demo")
-    assert "Wrote 2 guides, 3 notebooks" in capsys.readouterr().out
-    assert sorted(p.name for p in folder.iterdir()) == ["01_first_look.ipynb", "02_your_own_table.ipynb", "03_more_tools.ipynb", "GUIDE.md", "START_HERE.md", "data"]
+    assert "Wrote 2 guides, 4 notebooks and 3 example tables" in capsys.readouterr().out
+    assert sorted(p.name for p in folder.iterdir()) == ["01_first_look.ipynb", "02_your_own_table.ipynb", "03_more_tools.ipynb", "04_emergency_department.ipynb", "GUIDE.md", "START_HERE.md", "data"]
     stays = pd.read_csv(folder / "data" / "stays.csv")
     attendances = pd.read_csv(folder / "data" / "attendances.csv")
     assert ht.occupancy(stays, start="admitted", end="discharged", period_start="2025-01-01").ok
     assert len(attendances) > 1000 and stays["discharged"].isna().any()  # patients still in hospital are kept
+    department = pd.read_csv(folder / "data" / "department.csv")
+    assert list(department.columns) == ["attendance_id", "arrived", "seen", "departed", "stream"]  # nothing a real table would not have
+    assert ht.ed(department, group="stream", seen="seen", staff=[2] * 8 + [4] * 4 + [5] * 8 + [4] * 4, refits=0, weeks=6).ok
     assert "## Questions it answers" in (folder / "START_HERE.md").read_text()
     assert "## beds" in (folder / "GUIDE.md").read_text()
 

@@ -288,3 +288,152 @@ def make_hospital(
     ]
 
     return Hospital(spells=spells, ed_attendances=ed, truth=truth, start=period_start, end=period_end)
+
+
+# ---- an emergency department with a real queue in it ------------------------------------------
+
+_DEFAULT_ED_TRUTH: dict[str, Any] = {
+    "mean_daily_attendances": 240.0,
+    "weekday_multiplier": {"Mon": 1.08, "Tue": 1.01, "Wed": 0.99, "Thu": 0.98, "Fri": 1.00, "Sat": 0.96, "Sun": 0.98},
+    "hourly_weights": [1.0, 0.8, 0.7, 0.6, 0.6, 0.7, 1.0, 1.6, 2.4, 3.2, 3.6, 3.7,
+                       3.6, 3.5, 3.4, 3.4, 3.5, 3.6, 3.6, 3.3, 2.8, 2.3, 1.8, 1.3],
+    "stream_share": {"majors": 0.45, "minors": 0.55},
+    # clinician time per patient: varies from patient to patient as widely as its average (exponential)
+    "minutes_with_clinician": {"majors": 50.0, "minors": 25.0},
+    # everything after the clinician that needs no clinician: tests, results, waiting for a bed or transport
+    "rest_hours_median": {"majors": 2.2, "minors": 0.9},
+    "rest_hours_sigma": 0.6,
+    "staff_by_hour": [4] * 8 + [8] * 4 + [10] * 8 + [7] * 4,
+}
+
+
+@dataclass
+class Department:
+    """A generated emergency department in which waits come from a real queue.
+
+    Attributes
+    ----------
+    attendances
+        One row per attendance: when the patient arrived, when a clinician
+        first saw them (``seen``), when they left, and which stream they were in.
+    staff
+        Clinicians on duty at each hour of the day, from midnight.
+    minutes
+        Average clinician minutes per patient, by stream.
+    truth
+        The parameters everything was drawn from.
+    start, end
+        The period covered.
+    """
+
+    attendances: pd.DataFrame
+    staff: list[int]
+    minutes: dict[str, float]
+    truth: dict[str, Any] = field(repr=False)
+    start: pd.Timestamp
+    end: pd.Timestamp
+
+    def __repr__(self) -> str:
+        return f"<synthetic emergency department {self.start.date()} to {self.end.date()}: {len(self.attendances):,} attendances>"
+
+
+def make_ed(seed: int = 0, days: int = 84, start: str = "2025-04-07", scale: float = 1.0, staff=None, demand: float = 1.0) -> Department:
+    """Generate a synthetic emergency department by simulating it patient by patient.
+
+    Patients arrive at random, more of them by day than by night. Each waits,
+    in order of arrival, for one of the clinicians on duty; is with the
+    clinician for a while; and then spends further time in the department
+    that needs no clinician. A clinician whose shift ends finishes the patient
+    they are with. Nothing here is real patient data.
+
+    Parameters
+    ----------
+    seed
+        The same seed always gives the same patients. With the same seed and
+        different ``staff``, the same patients meet a different rota, which is
+        how the true effect of a change in staffing can be known.
+    days
+        Length of the period.
+    start
+        First day of the period.
+    scale
+        Multiplies both demand and staff, for a bigger or smaller department.
+    staff
+        Clinicians on duty at each hour of the day, from midnight: 24 whole
+        numbers. Leave out for the default rota.
+    demand
+        Multiplies attendances and leaves the staff alone.
+
+    Examples
+    --------
+    >>> import hospitools as ht
+    >>> department = ht.synthetic.make_ed(seed=1, days=28, scale=0.5)
+    >>> list(department.attendances.columns)
+    ['attendance_id', 'arrived', 'seen', 'departed', 'stream']
+    """
+    import heapq
+    from collections import deque
+
+    days = whole_number(days, "days", minimum=1)
+    seed = whole_number(seed, "seed", minimum=0)
+    for label, value in (("scale", scale), ("demand", demand)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float("inf"):
+            raise ValueError(f"{label} must be a positive number")
+    truth = {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v) for k, v in _DEFAULT_ED_TRUTH.items()}
+    if staff is None:
+        staff = [max(1, round(n * scale)) for n in truth["staff_by_hour"]]
+    staff = [whole_number(n, "staff", minimum=0) for n in staff]
+    if len(staff) != 24 or not any(staff):
+        raise ValueError("staff must be 24 whole numbers, one for each hour of the day from midnight, and not all zero")
+    truth["staff_by_hour"] = staff
+    truth["mean_daily_attendances"] *= scale * demand
+    first = as_moment(start, "start").normalize()
+    dates = pd.date_range(first, periods=days, freq="D")
+
+    # ---- the patients: everything about them is drawn before anyone queues, so the rota cannot change who they are
+    rng = np.random.default_rng(seed)
+    names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    weekday = np.array([truth["weekday_multiplier"][n] for n in names])
+    weekday = weekday / weekday.mean()
+    count = rng.poisson(truth["mean_daily_attendances"] * weekday[dates.day_of_week])
+    n = int(count.sum())
+    hourly = np.array(truth["hourly_weights"], dtype=float)
+    day = np.repeat(np.arange(days), count)
+    arrived = np.sort(day * 24.0 + rng.choice(24, size=n, p=hourly / hourly.sum()) + rng.random(n))  # hours from the start
+    streams = np.array(list(truth["stream_share"]))
+    stream = rng.choice(streams, size=n, p=np.array(list(truth["stream_share"].values())))
+    with_clinician = rng.exponential(1.0, n) * np.array([truth["minutes_with_clinician"][s] for s in stream]) / 60.0
+    rest = np.exp(np.log(np.array([truth["rest_hours_median"][s] for s in stream])) + truth["rest_hours_sigma"] * rng.standard_normal(n))
+
+    # ---- the queue: a list of events in time order (an arrival, a clinician becoming free, an hour striking)
+    events = [(float(arrived[i]), 1, i) for i in range(n)]
+    events += [(float(hour), 0, -1) for hour in range(1, days * 24 + 24 * 30)]  # the rota is looked at again every hour
+    heapq.heapify(events)
+    waiting: deque[int] = deque()
+    busy, seen = 0, np.full(n, np.nan)
+    left = n
+    while events and left:
+        now, kind, who = heapq.heappop(events)
+        if kind == 1:
+            waiting.append(who)
+        elif kind == 2:
+            busy -= 1
+        on_duty = staff[int(now) % 24]
+        while waiting and busy < on_duty:
+            patient = waiting.popleft()
+            seen[patient] = now
+            busy += 1
+            left -= 1
+            heapq.heappush(events, (now + float(with_clinician[patient]), 2, patient))
+    if left:
+        raise ValueError("the clinicians never catch up with this demand: use more staff or less demand")
+    departed = seen + with_clinician + rest
+
+    def moment(hours):
+        return (first + pd.to_timedelta(np.round(hours * 3600), unit="s")).astype("datetime64[ns]")
+
+    attendances = pd.DataFrame(
+        {"attendance_id": np.arange(1, n + 1), "arrived": moment(arrived), "seen": moment(seen), "departed": moment(departed), "stream": stream}
+    )
+    truth["hours_with_clinician"] = with_clinician  # one for each attendance, in the order of the table: not something a real table has
+    return Department(attendances, staff, dict(truth["minutes_with_clinician"]), truth, first, first + pd.Timedelta(days=days))

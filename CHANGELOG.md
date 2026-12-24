@@ -1,5 +1,82 @@
 # Changelog
 
+## 0.5.0 (not yet released)
+
+The emergency department simulator, and the three improvements the 0.4.2
+review put first.
+
+### Added
+
+- **`ht.ed`: an emergency department simulator.** Patients arrive as they did
+  in your table, hour by hour through the week; wait in order of arrival for
+  a clinician on duty; are seen; and then spend the rest of the time your
+  table shows on things that need no clinician. Scenarios change the staff
+  (`Scenario(staff=1)`, or 24 numbers for a change by hour of the day) or the
+  arrivals, on the same simulated patients as the baseline. Ranges come from
+  refits on whole weeks of the data drawn with replacement.
+  - **With a first-seen time (`seen=`), capacity is learned from the table.**
+    The rate at which patients are picked up while others are waiting is the
+    department's capacity. With a rota, that gives how many patients an hour
+    one clinician sees; with no rota, rough `minutes` are enough. The level
+    is settled so that the simulated wait to be seen equals the recorded
+    one. `.details["capacity"]` shows what was learned, hour by hour.
+  - Without `seen`, you give both the rota (`staff`) and the clinician
+    minutes per patient (`minutes`). Neither is guessed, and
+    `.details["if the minutes were different"]` runs each scenario again
+    with a fifth fewer and a fifth more minutes.
+  - Checks: the simulated department matches the table; the queue reproduces
+    Erlang's formula on a case with a known answer, every time it is run.
+    With `seen`: the simulated wait matches the recorded one, hour by hour;
+    the rota fits the capacity measured; the pick-up rate and the waits give
+    the same capacity. Without: there is time left once waiting and the
+    clinician are taken off; the waits the model produces can be seen in the
+    table; no patient waits longer when staff are only added.
+- **`ht.synthetic.make_ed`**: a synthetic department whose waits come from a
+  real queue, simulated event by event by code that shares nothing with
+  `ed`. The two agree patient by patient to the second, and `ed` is tested
+  against the true effect of adding a clinician and of 10% more arrivals.
+- **`Scenario(staff=...)` and `Scenario(capacity=...)`**, the first capacity
+  changes: clinicians added or removed, and patients seen an hour
+  multiplied. `beds` refuses both by name. Scenarios without them keep the
+  keys, and so the random numbers, they had.
+- **`spc`: limits that follow the denominator.** With `denominator=`, each
+  point now has its own limits, wider where its denominator is smaller: a
+  p-chart for a share, a u-chart for a rate, with Laney's correction so that
+  large counts which vary more than chance do not mark every point. The
+  centre is the total over the total.
+- **`event_times`: how many people each figure rests on.**
+  `.details["numbers followed"]` gives, along the curve and at each time
+  asked about, how many were still being followed, had finished, or were lost
+  sight of. The summary has `still followed at ...` for each time, and a
+  check fails where a share rests on fewer than ten people.
+- **`forecast(total=...)`**. `total="whole"` makes the groups add up to the
+  whole in every step, each keeping its share. A number is a total you have
+  agreed for the period: the forecast keeps its pattern and is scaled to it,
+  and a check says whether the history supports that figure.
+- `ht.demo()` writes a fourth notebook, on the emergency department, and a
+  third example table.
+
+### Changed
+
+- **`spc` with `denominator=` gives different limits from 0.4.3**, for the
+  reason above. Charts without a denominator, and `chart="changes"`, are
+  unchanged. The check "the denominators are of similar size" now appears
+  only where one set of limits still serves every point.
+- **Printing a result rounds to about four figures** (`31.97`, not
+  `31.966666666666665`). `.headline` and `.summary()` keep every digit.
+- Charts: a legend wraps to the width of the figure and is no longer cut off;
+  the `queue` chart counts servers in whole numbers; the `event_times` chart
+  stops where the curves have all but run out, so a few very long waits no
+  longer squash the rest.
+- `forecast` and `ed` are the only tools with new arguments, and both are at
+  the end.
+
+### Not changed
+
+Seeded results from `beds`, `occupancy`, `compare`, `queue`, `forecast`
+without `total`, `event_times` and `spc` without a denominator are the same
+as in 0.4.3.
+
 ## 0.4.3
 
 Three faults in how random numbers were chosen, left over from the change in

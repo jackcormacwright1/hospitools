@@ -85,9 +85,11 @@ one-row case.
 
 Today (0.4): `_core.read_capacity` reads a number, a number for each group, or
 a table of (`from`, `capacity`, `group`) rows, and `occupancy` uses it for
-percentages. No simulator has resources yet: `beds` reports demand for beds
-with unlimited supply. Next: the ED simulator, which cannot be written
-without it.
+percentages. `beds` reports demand for beds with unlimited supply. `ed`
+(0.5) is the first simulator with a resource: clinicians by hour of the week,
+read by its own `_read_staff` (a number, 24, 168, or an `hour`/`staff` table),
+because a rota repeats where bed capacity runs along dates. The two readers
+should meet when a second tool needs a repeating rota.
 
 Rule for results: a tool with resources reports both what was demanded and
 what was served, and the wait between them. A full hospital records fewer
@@ -123,7 +125,10 @@ it makes (`kinds()`), each simulator declares which it supports, and
 routing and timing. Changes are applied in a fixed order (duration, long
 stays, routing), which is what makes combining order-free.
 
-Still to do: capacity changes, when the first tool with resources exists.
+Capacity changes (0.5): `Scenario(staff=...)` adds or removes staff, at every
+hour or by hour of the day. `ed` supports demand and capacity. The field
+enters a scenario's key only when it is used, so every scenario from before
+it existed keeps the random numbers it had.
 Timing applies to patients by admission date; a change to patients already in
 hospital on the start date is only modelled when starting from today.
 

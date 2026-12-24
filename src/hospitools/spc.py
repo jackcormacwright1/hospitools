@@ -66,8 +66,11 @@ def _runs(flags: np.ndarray, length: int) -> np.ndarray:
     return out
 
 
-def _signals(y: np.ndarray, mean: float, sigma: float, run: int) -> dict[str, np.ndarray]:
-    """The four standard signs that a point, or a stretch of points, is not just the usual variation."""
+def _signals(y: np.ndarray, mean: float, sigma, run: int) -> dict[str, np.ndarray]:
+    """The four standard signs that a point, or a stretch of points, is not just the usual variation.
+
+    ``sigma`` is one number, or one number per point where the usual variation differs from point to point.
+    """
     high, low = y > mean, y < mean
     outside = (y > mean + 3 * sigma) | (y < mean - 3 * sigma)
     shift_up, shift_down = _runs(high, run), _runs(low, run)
@@ -127,7 +130,7 @@ def spc(
     per: float = 1.0,
     chart: str = "values",
 ) -> Result:
-    """Tell real change from ordinary week-to-week variation (an XmR control chart).
+    """Tell real change from ordinary week-to-week variation (a process control chart).
 
     Every number moves from one week to the next. The chart works out how
     far this one usually moves, draws limits around its average, and marks
@@ -169,8 +172,12 @@ def spc(
     denominator
         Name of a column to divide by, to chart a rate: falls over bed days,
         breaches over attendances. Both columns are added up within each day,
-        week or month before dividing. (For a yes/no column on one row per
-        patient, ``how="mean"`` already gives the share.)
+        week or month before dividing. Each point then gets its own limits,
+        wider where its denominator is smaller (a p-chart for a share, a
+        u-chart for a rate, both with Laney's correction for counts that vary
+        more than chance). (For a yes/no column on one row per patient,
+        ``how="mean"`` already gives the share, with the same limits for
+        every point.)
     per
         Multiply the rate by this: 1000 for "per 1,000 bed days", 100 for a
         percentage.
@@ -213,7 +220,7 @@ def spc(
     if denominator and how not in ("count", "sum"):
         raise ValueError(f"a rate is a count or a sum over the denominator, so how={how!r} cannot be used with denominator")
     series, info = _to_points(table, when, value if how != "count" else None, how, freq, period_start, period_end)
-    below = None
+    below, above, rate_kind = None, None, None
     if denominator:
         below, _ = _to_points(table, when, denominator, "sum", freq, period_start, period_end)
         if (below <= 0).any():
@@ -221,7 +228,11 @@ def spc(
                 f"{denominator!r} adds up to zero or less in {int((below <= 0).sum())} {_UNIT[freq]}s, the first being "
                 f"{below.index[(below <= 0).to_numpy()][0]:%Y-%m-%d}: there is nothing to divide by"
             )
+        above = series
         series = per * series / below
+        if chart == "values" and bool((above >= 0).all()):
+            # a share when the top can never exceed the bottom (breaches over attendances), otherwise a rate (falls over bed days)
+            rate_kind = "share" if bool((above <= below).all()) else "rate"
     unit = _UNIT[freq]
     if how in ("mean", "last") and info["empty"]:
         raise ColumnError(
@@ -253,19 +264,40 @@ def spc(
         raise ValueError(f"baseline must leave between 8 and {len(y)} {unit}s to set the limits from, got {learn}")
 
     never_negative = bool((y >= 0).all())
-    rows, clipped, fewest = [], False, len(y)
+    rows, clipped, fewest, widths = [], False, len(y), []
     for k, begin in enumerate(starts):
         stop = starts[k + 1] if k + 1 < len(starts) else len(y)
         part = y[begin:stop]
         basis = part[:learn] if learn is not None else part
         fewest = min(fewest, len(basis))
-        mean = float(basis.mean())
-        sigma = float(np.abs(np.diff(basis)).mean()) / _SIGMA
+        if rate_kind:
+            # limits that follow the denominator: a point resting on fewer bed days is allowed to move further.
+            # The centre is everything added up, not the average of the points, so that big points count for more.
+            top, bottom = above.to_numpy()[begin:stop], below.to_numpy()[begin:stop]
+            basis_top, basis_bottom = (top[:learn], bottom[:learn]) if learn is not None else (top, bottom)
+            centre = float(basis_top.sum() / basis_bottom.sum())
+            by_chance = np.sqrt(max(centre * (1 - centre), 0.0) / bottom) if rate_kind == "share" else np.sqrt(centre / bottom)
+            if centre <= 0 or (rate_kind == "share" and centre >= 1):
+                raise ColumnError(
+                    f"the {rate_kind} is {'zero' if centre <= 0 else 'one'} at every point the limits would be set from, so there is no "
+                    "variation to set them from"
+                )
+            # how much more (or less) the points move than chance alone would have them move: real services are
+            # rarely as steady as a coin, and limits from chance alone mark far too many points when the counts are big
+            score = (basis_top / basis_bottom - centre) / by_chance[: len(basis_top)]
+            wider = float(np.abs(np.diff(score)).mean()) / _SIGMA
+            widths.append(wider)
+            mean, sigma = per * centre, per * by_chance * wider
+        else:
+            mean = float(basis.mean())
+            sigma = float(np.abs(np.diff(basis)).mean()) / _SIGMA
         lower, upper = mean - 3 * sigma, mean + 3 * sigma
-        if never_negative and lower < 0:
-            lower, clipped = 0.0, True
+        if never_negative and np.any(lower < 0):
+            lower, clipped = np.maximum(lower, 0.0), True
+        if rate_kind == "share":
+            upper = np.minimum(upper, per)
         found = _signals(part, mean, sigma, run)
-        if never_negative:
+        if never_negative or rate_kind == "share":
             found["outside the limits"] = (part > upper) | (part < lower)
         frame = pd.DataFrame({"time": times[begin:stop], "value": part, "average": mean, "lower limit": lower, "upper limit": upper})
         kinds = ["outside the limits", "shift", "trend", "close to a limit"]
@@ -291,6 +323,7 @@ def spc(
         "average": float(latest["average"].iloc[0]),
         "lower limit": float(latest["lower limit"].iloc[0]),
         "upper limit": float(latest["upper limit"].iloc[0]),
+        "limits": f"for the latest {unit}; they differ by {unit} with {denominator!r}" if rate_kind else f"the same for every {unit}",
         f"{unit}s": int(len(out)),
         f"{unit}s that are not usual variation": int(len(flagged)),
         "latest point": "usual variation" if last["signal"] == "" else
@@ -302,8 +335,17 @@ def spc(
     assumptions = [
         f"One point per {unit}" + (", whole weeks Monday to Sunday" if freq == "W" else ", whole calendar months" if freq == "M" else "")
         + f": {len(out)} points from {times[0]:%Y-%m-%d} to {times[-1]:%Y-%m-%d}.",
-        "The limits are the average plus and minus 2.66 times the average gap between one point and the next. That is "
-        "three times the spread of a steady process, so a steady process strays outside them about once in 370 points.",
+        (
+            f"The number is a {rate_kind}, so each point has its own limits: a {unit} with a small {denominator!r} is allowed to "
+            f"move further than one with a large {denominator!r}. The centre is the total over the total, not the average "
+            f"of the points. The limits start from what chance alone would give a {rate_kind} of that size ("
+            + ("a binomial count" if rate_kind == "share" else "a Poisson count") + "), and are then widened or narrowed by "
+            "how much the points actually move against that (" + ", ".join(f"{w:.2f} times" for w in widths) + "): "
+            "this is Laney's correction, without which large counts mark almost every point."
+            if rate_kind
+            else "The limits are the average plus and minus 2.66 times the average gap between one point and the next. That is "
+            "three times the spread of a steady process, so a steady process strays outside them about once in 370 points."
+        ),
         f"A point is marked when it is outside the limits; when it is one of {run} or more in a row on the same side of "
         f"the average (a shift); when it is one of {run} or more in a row each higher, or each lower, than the last (a "
         "trend); or when it is one of two out of three in a row more than two-thirds of the way to the same limit.",
@@ -314,7 +356,7 @@ def spc(
     if below is not None:
         assumptions.append(
             f"Each point is the {how} of " + (repr(value) if value and how != "count" else "rows") + f" over the sum of {denominator!r} in that {unit}"
-            + (f", times {per:g}" if per != 1 else "") + ". The limits treat every point alike, whatever its denominator."
+            + (f", times {per:g}" if per != 1 else "") + "." + ("" if rate_kind else " The limits treat every point alike, whatever its denominator.")
         )
     if chart == "changes":
         assumptions.append(
@@ -372,7 +414,7 @@ def spc(
                 + ("" if explained < 0.25 else ". Weekends and weekdays differ, so limits for daily points mean little: use freq='W'"),
             )
         )
-    if below is not None:
+    if below is not None and not rate_kind:
         spread = float(below.std() / below.mean())
         checks.append(
             Check(
