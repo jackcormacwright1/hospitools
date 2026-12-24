@@ -280,11 +280,28 @@ class _Model:
         """
         return {(s.group, s.kind): s.code for s in self.streams}
 
+    def code_of(self, kind: str | None = None, group: str | None = None) -> int:
+        """A number for one admission type, or one group, made from the numbers of the streams it holds.
+
+        Random numbers that belong to a whole admission type (its busy and
+        quiet spells) or a whole group are chosen by this, so that neither
+        its name nor where that name falls in the alphabet can matter.
+        """
+        held = sorted(s.code for s in self.streams if (kind is None or s.kind == kind) and (group is None or s.group == group))
+        return zlib.crc32(np.array(held, dtype="int64").tobytes())
+
 
 def _fingerprint(stays: pd.DataFrame) -> int:
     """A number that depends on which stays a stream holds, and on nothing they are called or the order they come in."""
-    days = stays["day"].to_numpy().astype("datetime64[D]").astype("int64")
-    return zlib.crc32(np.sort(days * 100_003 + stays["nights"].to_numpy().astype("int64")).tobytes())
+    # Every stay's exact start and end, in sorted order. Days and nights alone are not enough: two wards admitting
+    # the same number of patients each day for the same number of nights are different wards, and gave the same
+    # number here, so were handed the same random numbers and filled and emptied in step.
+    def moments(column):
+        return stays[column].to_numpy().astype("datetime64[ns]").astype("int64")  # an empty end is the lowest number
+
+    began, ended = moments("start"), moments("end")
+    order = np.lexsort((ended, began))
+    return zlib.crc32(np.stack([began[order], ended[order], stays["nights"].to_numpy().astype("int64")[order]]).tobytes())
 
 
 def _prepare(table, start, end, group, split, flags, period_start, period_end):
@@ -369,6 +386,14 @@ def _fit(data, begin, finish, flags) -> _Model:
         streams.append(_Stream(group, kind, 0.0, np.ones(7), pool, still["nights"].to_numpy(), 0, history, code=_fingerprint(still)))
         waves.setdefault(kind, (0.0, 0.0))
         surges.setdefault(kind, (0.0, 0.0))
+    # Streams whose stays are the same to the minute cannot be told apart by their data. They still must not share
+    # random numbers, so each gets its own, in name order: the one case where a name decides anything, and it
+    # decides only which of two indistinguishable streams gets which draws.
+    seen: dict[int, int] = {}
+    for stream in sorted(streams, key=lambda s: (s.group, s.kind)):
+        seen[stream.code] = seen.get(stream.code, 0) + 1
+        if seen[stream.code] > 1:
+            stream.code = zlib.crc32(repr((stream.code, seen[stream.code])).encode())
     return _Model(streams, waves, surges, begin, finish)
 
 
@@ -435,8 +460,10 @@ def _simulate(model: _Model, scenario: Scenario, horizon, runs, seed, warm, leve
     dates = pd.date_range(model.end - pd.Timedelta(days=warm), periods=days, freq="D")
     held = [(part, part.active(dates)) for part in scenario.parts]
     paths = {}
-    for k, (kind, (persistence, sd)) in enumerate(sorted(model.surges.items())):
-        paths[kind] = _surge_paths(runs, days, persistence, sd, np.random.default_rng([seed, 999, k]))
+    for kind, (persistence, sd) in model.surges.items():
+        # by what the admission type is, not by where its name falls in the alphabet: "acute" in place of
+        # "emergency" once moved it ahead of "elective", swapped the two types' spells, and moved 188 beds to 181
+        paths[kind] = _surge_paths(runs, days, persistence, sd, np.random.default_rng([seed, 999, model.code_of(kind=kind)]))
     out: dict[str, np.ndarray] = {}
     for i, stream in enumerate(model.streams):
         # Separate random numbers for arrivals, for which stay each patient gets, for the patients already in
@@ -797,8 +824,8 @@ def beds(
         for row, (name, occupied) in enumerate(({**by_group, ALL: total} if len(by_group) > 1 else {ALL: total}).items()):
             # each simulated day gets the rise of a real day of the same weekday, drawn with its own random numbers
             pools = rises[name]
-            # drawn by what the rises are, not by what the group is called
-            rng = np.random.default_rng([seed, 41, zlib.crc32(np.concatenate(pools).astype("int64").tobytes())])
+            # drawn by what the group is, not by what it is called; two groups never share a draw
+            rng = np.random.default_rng([seed, 41, 0 if name == ALL else model.code_of(group=name)])
             rise = np.stack([rng.choice(pools[d], size=runs) if len(pools[d]) else np.zeros(runs) for d in weekday], axis=1)
             at_peak = occupied + rise
             for label, share in zip(("core", "escalation"), cover):
@@ -893,7 +920,8 @@ def beds(
             for kind, (persistence, sd) in model.surges.items():
                 lags = np.arange(1, (finish - begin).days)
                 spread = sd * np.sqrt((1 + 2 * np.sum((1 - lags / len(lags)) * persistence**lags)) / (len(lags) + 1))
-                level[kind] = float(np.exp(rng.normal(0, spread) - spread**2 / 2)) if sd > 0 else 1.0
+                drawn = np.random.default_rng([seed, 43, b, model.code_of(kind=kind)])  # its own, whatever the others are called
+                level[kind] = float(np.exp(drawn.normal(0, spread) - spread**2 / 2)) if sd > 0 else 1.0
             # a scenario whose size was given as a range has its size drawn afresh for this refit
             without, saved_here = refit_all(copy, level, [s.settled([seed, 37, b]) for s in asked.values()])
             moved.append(without - like_for_like)
