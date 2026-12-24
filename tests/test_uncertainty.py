@@ -142,3 +142,79 @@ def test_a_stand_in_is_never_shown_as_an_estimate():
     assert streams.loc["Medical", "lengths of stay learned from"] == "stays that began in the period"
     assert streams.loc["Rehabilitation", ["finished stays", "kept in a bed throughout", "still in hospital"]].tolist() == [0, 12, 12]
     assert streams.loc["Medical", "finished stays"] > 800 and streams.loc["Medical", "kept in a bed throughout"] == 0
+
+
+# ---- a scenario whose size is a range ---------------------------------------------------------
+
+
+def test_a_size_given_as_a_range_widens_the_saving_and_keeps_the_middle(hospital):
+    kwargs = dict(split="admission_method", period_start=hospital.start, period_end=hospital.end, runs=120, refits=20)
+    fixed = ht.beds(hospital.spells, scenarios=[ht.Scenario("s", stay=0.9)], **kwargs).details["scenarios"].iloc[-1]
+    ranged_result = ht.beds(hospital.spells, scenarios=[ht.Scenario("s", stay=(0.85, 0.95))], **kwargs)
+    ranged = ranged_result.details["scenarios"].iloc[-1]
+    assert ranged["core beds saved"] == fixed["core beds saved"]  # the main estimate uses the middle of the range
+    assert ranged["core beds saved high"] - ranged["core beds saved low"] > 2 * (fixed["core beds saved high"] - fixed["core beds saved low"])
+    assert ranged["core beds saved low"] >= 0  # stays between 5% and 15% shorter can never cost a bed
+    assert ranged_result.details["scenario definitions"]["stays multiplied by"].iloc[0] == "0.85 to 0.95"
+    assert any("draws its own value" in line for line in ranged_result.assumptions)
+    assert ranged_result.settings["scenario size drawn from a range: s"] is True
+    assert {c.name: c.passed for c in ranged_result.checks}["every saving goes the way it must"] is True
+
+
+def test_a_range_is_drawn_by_what_a_change_does_not_what_it_is_called():
+    a, b = ht.Scenario("one name", stay=(0.8, 0.95)), ht.Scenario("another", stay=(0.8, 0.95))
+    assert a.uncertain and a.settled().stay == pytest.approx(0.875) and a.settled() is not a
+    assert a.settled([1, 2, 3]).stay == b.settled([1, 2, 3]).stay != a.settled([1, 2, 4]).stay
+    assert 0.8 <= a.settled([9]).stay <= 0.95
+    plain = ht.Scenario("plain", stay=0.9)
+    assert not plain.uncertain and plain.settled([1]) is plain
+    assert ht.Scenario("same ends", stay=(0.9, 0.9)).stay == 0.9
+    both = ht.Scenario.combine("both", a, ht.Scenario("growth", admissions=(1.0, 1.06)))
+    drawn = both.settled([5])
+    assert both.uncertain and not drawn.uncertain and len(drawn.parts) == 2 and drawn.name == "both"
+
+
+def test_which_way_a_ranged_scenario_can_move_beds_and_bad_ranges():
+    import sys
+
+    direction = sys.modules["hospitools.beds"]._direction
+    assert direction(ht.Scenario("a", stay=(0.85, 0.95))) == "frees beds"
+    assert direction(ht.Scenario("b", admissions=(1.0, 1.06))) == "costs beds"
+    assert direction(ht.Scenario("c", admissions=(0.97, 1.05))) is None
+    for bad in ((0.95, 0.85), (0.9, 0.95, 1.0), ("a", "b"), (0.0, 0.9)):
+        with pytest.raises(ValueError):
+            ht.Scenario("bad", stay=bad)
+
+
+# ---- beds at the daytime peak -----------------------------------------------------------------
+
+
+def test_the_daytime_peak_adds_the_rise_seen_in_the_data(hospital):
+    kwargs = dict(group="ward_group", split="admission_method", period_start=hospital.start, period_end=hospital.end, runs=120, refits=0)
+    plain = ht.beds(hospital.spells, **kwargs)
+    result = ht.beds(hospital.spells, daytime=True, **kwargs)
+    beds = result.details["beds"].set_index("group")
+    assert (beds["core beds at the daytime peak"] >= beds["core beds"]).all() and (beds["escalation beds at the daytime peak"] >= beds["core beds at the daytime peak"]).all()
+    assert beds["core beds"].tolist() == plain.details["beds"]["core beds"].tolist()  # the midnight answer does not move
+    # the rise is what an hourly count of the same data shows
+    hourly = ht.occupancy(hospital.spells, freq="h", period_start=hospital.start).to_frame().set_index("time")["occupied"]
+    hourly = hourly[hourly.index < hospital.end]
+    by_day = hourly.groupby(hourly.index.floor("D"))
+    assert beds.loc["all", "mean rise from midnight to the peak"] == pytest.approx((by_day.max() - by_day.first()).mean(), abs=0.1)
+    rise = beds.loc["all", "core beds at the daytime peak"] - beds.loc["all", "core beds"]
+    assert rise == pytest.approx(beds.loc["all", "mean rise from midnight to the peak"], abs=4)
+    assert result.headline["core beds at the daytime peak"] == beds.loc["all", "core beds at the daytime peak"]
+    assert {c.name: c.passed for c in result.checks}["discharge times are spread through the day"] is True
+    assert any("only as good as the times" in line for line in result.assumptions) and result.settings["daytime"] is True
+    assert "core beds at the daytime peak" not in plain.headline and any("pass daytime=True" in line for line in plain.assumptions)
+
+
+def test_the_daytime_peak_is_refused_without_times_and_doubted_when_they_look_entered_in_batches(hospital):
+    kwargs = dict(period_start=hospital.start, period_end=hospital.end, runs=60, refits=0, daytime=True)
+    dates = hospital.spells.assign(admitted=hospital.spells["admitted"].dt.normalize(), discharged=hospital.spells["discharged"].dt.normalize())
+    with pytest.raises(ht.ColumnError, match="dates without times"):
+        ht.beds(dates, **kwargs)
+    batched = hospital.spells.assign(discharged=hospital.spells["discharged"].dt.normalize() + pd.Timedelta(hours=17))
+    batched["discharged"] = batched["discharged"].where(batched["discharged"] > batched["admitted"], batched["admitted"] + pd.Timedelta(hours=1))
+    check = {c.name: c for c in ht.beds(batched, **kwargs).checks}["discharge times are spread through the day"]
+    assert check.passed is False and "17:00" in check.detail and "not to be trusted" in check.detail

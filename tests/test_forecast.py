@@ -476,3 +476,123 @@ def test_forecasts_without_drivers_are_untouched(driven):
     assert not [c for c in result.checks if "driver" in c.name]
     with pytest.raises(ValueError, match="no drivers table was given"):
         ht.forecast(history, "day", "n", horizon=28, drivers_when="day")
+
+
+# ---- a range for the total, known changes, and groups -----------------------------------------
+
+
+def daily(level, seed=5, weekend=0.8):
+    rng = np.random.default_rng(seed)
+    days = pd.date_range("2025-01-01", periods=len(level), freq="D")
+    return days, rng.poisson(np.asarray(level) * np.where(np.asarray(days.day_of_week) >= 5, weekend, 1.0))
+
+
+def test_the_total_has_a_range_narrower_than_the_steps_added_up():
+    days, y = daily(np.full(430, 100.0))
+    result = ht.forecast(pd.DataFrame({"day": days[:402], "n": y[:402]}), "day", "n", horizon=28, level=0.9)
+    total = result.details["total"].iloc[0]
+    ahead = result.to_frame().query("kind == 'forecast'")
+    assert total["low"] < result.headline["forecast total"] < total["high"]
+    assert total["high"] - total["low"] < 0.6 * (ahead["upper"].sum() - ahead["lower"].sum())
+    assert total["low"] <= y[402:].sum() <= total["high"]
+    assert result.headline["forecast total range"] == f"{total['low']:,.0f} to {total['high']:,.0f}"
+    assert any("Misses on single steps partly cancel" in line for line in result.assumptions)
+
+
+def test_the_range_for_a_total_holds_the_truth_about_as_often_as_it_says():
+    held = []
+    for seed in range(30):
+        rng = np.random.default_rng(100 + seed)
+        days, y = daily(100 * rng.gamma(200, 1 / 200, 400), seed=seed)
+        total = ht.forecast(pd.DataFrame({"day": days[:372], "n": y[:372]}), "day", "n", horizon=28, level=0.9).details["total"].iloc[0]
+        held.append(total["low"] <= y[372:].sum() <= total["high"])
+    assert 0.75 <= np.mean(held) <= 1.0
+
+
+def test_no_range_for_a_total_without_enough_backtests_or_for_a_level():
+    days, y = daily(np.full(120, 100.0))
+    short = ht.forecast(pd.DataFrame({"day": days[:60], "n": y[:60]}), "day", "n", horizon=28)
+    assert "forecast total" in short.headline and "forecast total range" not in short.headline and "total" not in short.details
+    level = ht.forecast(pd.DataFrame({"day": days, "n": y.astype(float)}), "day", "n", how="mean", horizon=14)
+    assert "forecast total" not in level.headline
+
+
+def test_a_known_step_is_learned_and_the_old_level_stops_pulling():
+    days, y = daily(np.where(np.arange(430) >= 370, 130.0, 100.0))  # a step 32 days before the history ends
+    history = pd.DataFrame({"day": days[:402], "n": y[:402]})
+    told = ht.forecast(history, "day", "n", horizon=28, changes=[days[370]], methods=["regression"])
+    untold = ht.forecast(history, "day", "n", horizon=28, methods=["regression"])
+    truth = y[402:].sum()
+    assert abs(told.headline["forecast total"] - truth) < 0.4 * abs(untold.headline["forecast total"] - truth)
+    learned = told.details["changes"].iloc[0]
+    assert learned["driver"] == "change on 2026-01-06" and learned["effect per unit"] == pytest.approx(30 * 0.943, abs=6)
+    assert any("stepped on 2026-01-06" in line for line in told.assumptions)
+    assert not [c for c in told.checks if "driver" in c.name] and "drivers" not in told.details
+    assert told.settings["changes"] == "2026-01-06" and told.settings["drivers"] is None
+
+
+def test_a_change_of_your_own_is_applied_as_stated():
+    days, y = daily(np.full(430, 100.0))
+    history = pd.DataFrame({"day": days[:402], "n": y[:402]})
+    plain = ht.forecast(history, "day", "n", horizon=28, methods=["recent average"])
+    stated = ht.forecast(history, "day", "n", horizon=28, methods=["recent average"], changes={days[416]: -30})
+    ahead = lambda r: r.to_frame().query("kind == 'forecast'")["value"].to_numpy()  # noqa: E731
+    assert ahead(stated)[:14] == pytest.approx(ahead(plain)[:14]) and ahead(stated)[14:] == pytest.approx(ahead(plain)[14:] - 30)
+    assert any("-30 per day from 2026-02-21" in line and "only if you are" in line for line in stated.assumptions)
+    # a stated change in the past is taken out of the history it covers, so the forecast carries it once, not twice
+    days2, y2 = daily(np.where(np.arange(430) >= 300, 140.0, 100.0))
+    past = ht.forecast(pd.DataFrame({"day": days2[:402], "n": y2[:402]}), "day", "n", horizon=28, methods=["regression"], changes={days2[300]: 40 * 0.943})
+    assert past.headline["forecast mean per day"] == pytest.approx(140 * 0.943, rel=0.05)
+
+
+@pytest.mark.parametrize(
+    "changes, message",
+    [
+        (["2026-02-20"], "after the history ends.*State it yourself"),
+        (["2025-01-05"], "fewer than 14 days of history on one side"),
+        ({"2031-01-01": 5}, "would change nothing"),
+        ({"2026-02-20": "lots"}, "must be a number"),
+        (["soon"], "must be a date"),
+    ],
+)
+def test_changes_that_cannot_be_used_are_refused_by_name(changes, message):
+    days, y = daily(np.full(402, 100.0))
+    with pytest.raises(ValueError, match=message):
+        ht.forecast(pd.DataFrame({"day": days, "n": y}), "day", "n", horizon=28, changes=changes)
+
+
+def test_each_group_is_forecast_on_its_own_alongside_the_whole():
+    hospital = ht.synthetic.make_hospital(seed=1, days=300, scale=0.3)
+    kwargs = dict(when="admitted", horizon=14, period_start=hospital.start, period_end=hospital.end)
+    whole = ht.forecast(hospital.spells, **kwargs)
+    result = ht.forecast(hospital.spells, group="ward_group", **kwargs)
+    table = result.to_frame()
+    assert list(dict.fromkeys(table["group"])) == ["Elderly care", "Medical", "Surgical", "all"]
+    pd.testing.assert_frame_equal(table[table["group"] == "all"].drop(columns="group").reset_index(drop=True), whole.to_frame())
+    alone = ht.forecast(hospital.spells[hospital.spells["ward_group"] == "Medical"], **kwargs)
+    pd.testing.assert_frame_equal(table[table["group"] == "Medical"].drop(columns="group").reset_index(drop=True), alone.to_frame())
+    by_group = result.details["by group"].set_index("group")
+    assert by_group.loc["Medical", "forecast total"] == alone.headline["forecast total"]
+    assert result.headline["groups"] == 3 and result.headline["forecast total"] == whole.headline["forecast total"]
+    assert result.headline["sum of the groups' forecast totals"] == pytest.approx(by_group["forecast total"].sum())
+    passed = {c.name: c.passed for c in result.checks}
+    assert passed["the groups add up to about the whole"] is True and passed["every group could be forecast and passed its own checks"] is True
+    assert any("not the groups added up" in line for line in result.assumptions)
+    pytest.importorskip("matplotlib")
+    result.plot()
+
+
+def test_a_group_that_cannot_be_forecast_is_named_and_the_rest_still_are():
+    hospital = ht.synthetic.make_hospital(seed=1, days=300, scale=0.3)
+    stays = hospital.spells.copy()
+    stays["ward"] = stays["ward_group"].astype(object)
+    stays.loc[stays.index[:3], "ward"] = None
+    result = ht.forecast(stays, when="admitted", value="age", how="mean", horizon=14, group="ward",
+                         period_start=hospital.start, period_end=hospital.end)
+    by_group = result.details["by group"].set_index("group")
+    assert by_group.loc["(missing)", "method"] == "not forecast" and "nothing to forecast" in by_group.loc["(missing)", "why"]
+    failed = {c.name: c for c in result.checks if not c.passed}
+    assert "not forecast: (missing)" in failed["every group could be forecast and passed its own checks"].detail
+    assert "every row has a group" in failed and set(result.to_frame()["group"]) == {"Elderly care", "Medical", "Surgical", "all"}
+    with pytest.raises(ht.ColumnError, match="no column called 'nowhere'"):
+        ht.forecast(stays, when="admitted", horizon=14, group="nowhere")

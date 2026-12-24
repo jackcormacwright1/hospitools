@@ -123,6 +123,9 @@ def spc(
     name: str | None = None,
     period_start: str | pd.Timestamp | None = None,
     period_end: str | pd.Timestamp | None = None,
+    denominator: str | None = None,
+    per: float = 1.0,
+    chart: str = "values",
 ) -> Result:
     """Tell real change from ordinary week-to-week variation (an XmR control chart).
 
@@ -163,6 +166,18 @@ def spc(
         What the number is, for the chart.
     period_start, period_end
         The span the table covers. ``period_end`` is exclusive.
+    denominator
+        Name of a column to divide by, to chart a rate: falls over bed days,
+        breaches over attendances. Both columns are added up within each day,
+        week or month before dividing. (For a yes/no column on one row per
+        patient, ``how="mean"`` already gives the share.)
+    per
+        Multiply the rate by this: 1000 for "per 1,000 bed days", 100 for a
+        percentage.
+    chart
+        ``"values"`` charts the number itself. ``"changes"`` charts how much
+        it moved since the point before, which is the chart to use for a
+        number that drifts by nature, such as the size of a waiting list.
 
     Returns
     -------
@@ -191,7 +206,22 @@ def spc(
     if baseline is not None and changes:
         raise ValueError("give baseline or changes, not both: each change already starts a fresh average and limits")
 
+    if chart not in ("values", "changes"):
+        raise ValueError("chart must be 'values' or 'changes'")
+    if isinstance(per, bool) or not isinstance(per, (int, float)) or not np.isfinite(per) or per <= 0:
+        raise ValueError("per must be a positive number, such as 1000 for a rate per 1,000")
+    if denominator and how not in ("count", "sum"):
+        raise ValueError(f"a rate is a count or a sum over the denominator, so how={how!r} cannot be used with denominator")
     series, info = _to_points(table, when, value if how != "count" else None, how, freq, period_start, period_end)
+    below = None
+    if denominator:
+        below, _ = _to_points(table, when, denominator, "sum", freq, period_start, period_end)
+        if (below <= 0).any():
+            raise ColumnError(
+                f"{denominator!r} adds up to zero or less in {int((below <= 0).sum())} {_UNIT[freq]}s, the first being "
+                f"{below.index[(below <= 0).to_numpy()][0]:%Y-%m-%d}: there is nothing to divide by"
+            )
+        series = per * series / below
     unit = _UNIT[freq]
     if how in ("mean", "last") and info["empty"]:
         raise ColumnError(
@@ -199,6 +229,8 @@ def spc(
             f"point: use a longer freq, or a period that every {unit} has data in"
         )
     y, times = series.to_numpy(), series.index
+    if chart == "changes":
+        y, times = np.diff(y), times[1:]
     if len(y) < 8:
         raise ColumnError(f"need at least 8 {unit}s to draw a control chart, found {len(y)}")
 
@@ -279,6 +311,16 @@ def spc(
         "A single mark is a reason to look, not proof.",
         "The chart says that something changed and when. It cannot say what, or whether a change you made caused it.",
     ]
+    if below is not None:
+        assumptions.append(
+            f"Each point is the {how} of " + (repr(value) if value and how != "count" else "rows") + f" over the sum of {denominator!r} in that {unit}"
+            + (f", times {per:g}" if per != 1 else "") + ". The limits treat every point alike, whatever its denominator."
+        )
+    if chart == "changes":
+        assumptions.append(
+            f"Each point is the change since the {unit} before, not the level. A steady drift shows as an average change away from "
+            "zero; a signal means the number moved by more, or kept moving one way for longer, than it usually does."
+        )
     if learn is not None:
         assumptions.append(f"The average and limits are set from the first {learn} points and carried forward: later points are judged against how things were then.")
     elif len(starts) > 1:
@@ -315,7 +357,7 @@ def spc(
                 if tied < 0.5
                 else ". Either the level changed part-way (give the date in changes), or the number drifts by nature, "
                 "as a waiting list or a bed count does. For a number that drifts the limits are too narrow and "
-                "signals appear that mean nothing: chart the change from one point to the next instead"
+                "signals appear that mean nothing: chart the change from one point to the next instead, with chart='changes'"
             ),
         )
     )
@@ -330,7 +372,22 @@ def spc(
                 + ("" if explained < 0.25 else ". Weekends and weekdays differ, so limits for daily points mean little: use freq='W'"),
             )
         )
-    if how == "count":
+    if below is not None:
+        spread = float(below.std() / below.mean())
+        checks.append(
+            Check(
+                "the denominators are of similar size",
+                spread < 0.25,
+                f"{denominator!r} varies by {spread:.0%} of its average from one {unit} to another"
+                + (
+                    ""
+                    if spread < 0.25
+                    else f". A rate over a small denominator moves more than one over a large one, and these limits are the "
+                    f"same for every {unit}: points from the smaller {unit}s are marked too readily"
+                ),
+            )
+        )
+    if how == "count" and below is None and chart == "values":
         checks.append(
             Check(
                 "counts are large enough for this kind of chart",
@@ -345,6 +402,6 @@ def spc(
     settings = record_settings(
         "spc", table, {"when": when, "value": value}, how=how, freq=freq, baseline=baseline,
         changes=", ".join(f"{as_moment(c, 'changes'):%Y-%m-%d}" for c in changes) or None, better=better, run=run, name=name,
-        period_start=period_start, period_end=period_end,
+        period_start=period_start, period_end=period_end, denominator=denominator, per=per, chart=chart,
     )
     return Result("spc", headline, out, assumptions, checks, settings=settings, _plotter=_plot)

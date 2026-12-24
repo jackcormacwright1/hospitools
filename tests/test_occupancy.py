@@ -217,3 +217,22 @@ def test_capacity_by_group_needs_a_group_and_is_recorded(stays_and_start):
     schedule = pd.DataFrame({"from": [None, "2025-08-01"], "capacity": [150, 170]})
     settings = ht.occupancy(stays, period_start=start, capacity=schedule).settings
     assert "150" in settings["capacity"] and "2025-08-01" in settings["capacity"] and settings["full_at"] == 0.92
+
+
+def test_the_usual_shape_of_a_week(stays_and_start):
+    stays, start = stays_and_start
+    daily = ht.occupancy(stays, period_start=start)
+    by_day = daily.details["by weekday"]
+    counts = daily.to_frame()
+    assert by_day["weekday"].tolist() == ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    mondays = counts.loc[counts["time"].dt.day_of_week == 0, "occupied"]
+    assert by_day.loc[0, "mean occupied"] == pytest.approx(mondays.mean(), abs=0.05) and by_day.loc[0, "peak occupied"] == mondays.max()
+    assert by_day["counts"].sum() == len(counts)
+    hourly = ht.occupancy(stays, period_start=start, freq="h")
+    shape = hourly.details["by weekday and hour"]
+    assert shape.shape == (24, 8) and shape["hour"].tolist() == list(range(24))
+    frame = hourly.to_frame()
+    noon_tuesdays = frame.loc[(frame["time"].dt.hour == 12) & (frame["time"].dt.day_of_week == 1), "occupied"]
+    assert shape.loc[12, "Tuesday"] == pytest.approx(noon_tuesdays.mean(), abs=0.05)
+    assert shape["Wednesday"].max() > shape.loc[0, "Wednesday"]  # fuller in the day than at midnight
+    assert "by weekday" not in ht.occupancy(stays[stays["admitted"] > stays["admitted"].max() - pd.Timedelta(days=10)]).details

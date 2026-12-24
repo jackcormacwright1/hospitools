@@ -646,13 +646,14 @@ def test_arguments_given_by_position_still_mean_what_they_meant(hospital):
     "tool, order",
     [
         (ht.occupancy, ["table", "start", "end", "group", "freq", "period_start", "capacity", "full_at"]),
-        (ht.spc, ["table", "when", "value", "how", "freq", "baseline", "changes", "better", "run", "name", "period_start", "period_end"]),
+        (ht.spc, ["table", "when", "value", "how", "freq", "baseline", "changes", "better", "run", "name", "period_start", "period_end",
+                  "denominator", "per", "chart"]),
         (ht.event_times, ["table", "start", "end", "group", "unit", "at", "level", "period_end"]),
         (ht.queue, ["arrivals", "service", "servers", "within", "target"]),
         (ht.forecast, ["table", "when", "value", "how", "freq", "horizon", "level", "methods", "holidays", "under_cost",
-                       "name", "period_start", "period_end", "drivers", "drivers_when"]),
+                       "name", "period_start", "period_end", "drivers", "drivers_when", "changes", "group"]),
         (ht.beds, ["table", "start", "end", "group", "split", "horizon", "start_from", "cover", "scenarios", "refits",
-                   "runs", "seed", "period_start", "period_end", "target_saving"]),
+                   "runs", "seed", "period_start", "period_end", "target_saving", "daytime"]),
         (ht.compare, ["table", "outcome", "group", "reference", "adjust", "level", "resamples", "seed"]),
     ],
 )
@@ -695,3 +696,14 @@ def test_a_scenario_for_no_groups_is_refused(nothing):
     # an empty list was documented as "all groups" and quietly changed nothing
     with pytest.raises(ValueError, match="groups is empty"):
         ht.Scenario("for nobody", stay=0.9, groups=nothing)
+
+
+# ---- found while building 0.4.1 ---------------------------------------------------------------
+
+
+def test_a_measurement_with_no_rows_inside_the_period_is_refused_not_crashed_on():
+    # every row before period_start left a series of nothing, and choosing a method then failed with StopIteration
+    days = pd.date_range("2025-01-01", periods=10, freq="D")
+    table = pd.DataFrame({"day": days, "value": np.arange(10.0)})
+    with pytest.raises(ht.ColumnError, match="nothing to forecast"):
+        ht.forecast(table, "day", "value", how="mean", horizon=14, period_start="2025-03-01", period_end="2025-09-01")

@@ -50,6 +50,8 @@ makes no connection to anything.
   is not when the bed emptied.
 - **There is too little history.** A forecast needs at least four weeks of
   days; a control chart about fifteen points; a seasonal pattern a full year.
+- **You want beds hour by hour.** The bed simulator works at midnight and can
+  add the rise to the daytime peak, no more.
 - **You want to know what an intervention would cause.** A forecast or a
   comparison shows what has gone together, not what would happen if you
   changed something. The bed simulator answers "what if" for stays and

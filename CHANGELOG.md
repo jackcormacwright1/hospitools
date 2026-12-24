@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.4.1 (not yet released)
+
+The outputs the roadmap listed after 0.4.0. Nothing that 0.4.0 computed has
+changed; every addition is a new argument at the end of a signature or a new
+part of a result.
+
+### Added
+
+- **`beds(daytime=True)`**: core and escalation beds at the busiest hour of
+  the day. The simulation still runs at midnight; the rise from each day's
+  midnight count to its peak is taken from the admission and discharge times
+  in the data, by weekday, and added. Dates without times are refused, and a
+  check fails when discharge times look entered in batches.
+- **A scenario's size as a range**: `Scenario("shorter", stay=(0.85, 0.95))`.
+  The main estimate uses the middle and each refit draws its own value, so
+  the saving's range includes not knowing how big the change will be.
+- **`forecast`: a range for the total** over the period, from how far the
+  total was out in each backtest. It is much narrower than the steps' ranges
+  added together, because misses on single steps partly cancel.
+- **`forecast(changes=...)`**: known steps in the level. A list of past dates
+  has each step's size learned from the history; a dictionary of date to size
+  states one the history cannot show.
+- **`forecast(group=...)`**: each value of a column forecast on its own,
+  alongside the whole, in one result.
+- **`spc(denominator=..., per=...)`** for rates, and **`spc(chart="changes")`**
+  for numbers that drift, such as the size of a waiting list.
+- **`occupancy`**: `.details` now holds the usual shape of a week, by weekday
+  and, with hourly counts, by hour.
+
+### Fixed
+
+- `forecast` of a measurement (`how="mean"` or `"last"`) with no row inside
+  the period failed with an internal error. It is now refused by name.
+- The docstring of `beds` still described the two ways of counting the target
+  share that 0.3.2 removed.
+
 ## 0.4.0
 
 A proper kit: three new tools, help from inside the package, and two of the
