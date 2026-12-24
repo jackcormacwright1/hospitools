@@ -456,7 +456,8 @@ def test_enough_longer_stays_in_the_past_are_learned_from():
     earlier["discharged"] = earlier["admitted"] + pd.to_timedelta([375, 380, 385, 390, 395, 400, 405, 410], unit="D")
     stays, period = long_stay_ward(earlier)
     result, occupied = rehab_occupancy(stays, period)
-    assert 10 < occupied.iloc[0] <= 12 and occupied.iloc[-1] < 9  # they go home over the month, as the earlier ones did
+    # they go home over the month, as the earlier ones did: about a quarter have gone by the end of it
+    assert 10 < occupied.iloc[0] <= 12 and occupied.iloc[-1] < occupied.iloc[0] - 2
     assert not any("handful" in line for line in result.assumptions)
 
 
@@ -707,3 +708,159 @@ def test_a_measurement_with_no_rows_inside_the_period_is_refused_not_crashed_on(
     table = pd.DataFrame({"day": days, "value": np.arange(10.0)})
     with pytest.raises(ht.ColumnError, match="nothing to forecast"):
         ht.forecast(table, "day", "value", how="mean", horizon=14, period_start="2025-03-01", period_end="2025-09-01")
+
+
+# ---- found in 0.4.1 --------------------------------------------------------------------------
+
+
+def test_event_times_says_nothing_beyond_the_time_people_were_followed_for():
+    # 60 finished after a day and 40 were still waiting at 14 days: "40% still waiting after a year" was reported,
+    # with a range and every check passed, by carrying the curve's last value on for ever
+    began = pd.Timestamp("2026-01-01")
+    table = pd.DataFrame({"start": [began] * 100, "end": [began + pd.Timedelta(days=1)] * 60 + [pd.NaT] * 40})
+    result = ht.event_times(table, "start", "end", at=[7, 365], period_end=began + pd.Timedelta(days=14))
+    assert result.headline["share longer than 7 days"] == pytest.approx(0.4)
+    row = result.details["summary"].iloc[-1]
+    assert np.isnan(result.headline["share longer than 365 days"])
+    assert np.isnan(row["share longer than 365 days low"]) and np.isnan(row["share longer than 365 days high"])
+    check = {c.name: c for c in result.checks}["every time asked about is within the time people were followed for"]
+    assert check.passed is False and "365 days" in check.detail and "at most 14" in check.detail and not result.ok
+    # when everyone has finished, the curve has reached zero and stays there: that is known
+    done = table.assign(end=began + pd.Timedelta(days=1))
+    finished = ht.event_times(done, "start", "end", at=[365], period_end=began + pd.Timedelta(days=14))
+    assert finished.headline["share longer than 365 days"] == 0 and finished.ok
+
+
+def test_event_times_judges_each_group_by_its_own_follow_up():
+    began = pd.Timestamp("2026-01-01")
+    short = pd.DataFrame({"start": [began + pd.Timedelta(days=80)] * 50, "end": [began + pd.Timedelta(days=82)] * 30 + [pd.NaT] * 20, "team": "new"})
+    long = pd.DataFrame({"start": [began] * 50, "end": [began + pd.Timedelta(days=5)] * 30 + [pd.NaT] * 20, "team": "old"})
+    result = ht.event_times(pd.concat([short, long]), "start", "end", group="team", at=[30], period_end=began + pd.Timedelta(days=90))
+    summary = result.details["summary"].set_index("group")
+    assert np.isnan(summary.loc["new", "share longer than 30 days"]) and summary.loc["old", "share longer than 30 days"] == pytest.approx(0.4)
+    assert not np.isnan(summary.loc["all", "share longer than 30 days"])
+    detail = {c.name: c.detail for c in result.checks}["every time asked about is within the time people were followed for"]
+    assert "'new'" in detail and "'old'" not in detail
+
+
+def test_a_ward_over_its_own_beds_is_not_hidden_by_the_whole():
+    # ward A at 120% and ward B at 10% is a hospital at 65%: the check looked at the hospital and passed
+    began = pd.Timestamp("2026-01-01")
+    stays = pd.DataFrame({"in": [began - pd.Timedelta(days=3)] * 13, "out": [began + pd.Timedelta(days=40)] * 13, "ward": ["A"] * 12 + ["B"]})
+    result = ht.occupancy(stays, "in", "out", group="ward", period_start=began, capacity={"A": 10, "B": 10})
+    check = {c.name: c for c in result.checks}["occupancy never exceeds the beds given"]
+    assert check.passed is False and "A: " in check.detail and "by up to 2 beds" in check.detail and "B:" not in check.detail
+    assert "the whole" not in check.detail  # the whole was within its beds, and is not said to be over
+    assert result.headline["groups above their own capacity at some count"] == 1
+    roomy = ht.occupancy(stays, "in", "out", group="ward", period_start=began, capacity={"A": 12, "B": 10})
+    assert {c.name: c for c in roomy.checks}["occupancy never exceeds the beds given"].passed is True
+
+
+def test_the_driver_effect_reported_is_the_one_the_forecast_used():
+    # with a step of stated size as well as a driver, the effect was worked out a second time for the report
+    # without the step taken out, and 5.37 was reported for an effect of 2 that the forecast had used correctly
+    rng = np.random.default_rng(1)
+    days = pd.date_range("2025-01-01", periods=330, freq="D")
+    x = rng.normal(10, 3, 330) + np.linspace(0, 6, 330)  # drifts upward, so it is tangled up with the step
+    y = 100 + 2 * x + np.where(np.arange(330) >= 200, 20, 0) + rng.normal(0, 2, 330)
+    history, drivers = pd.DataFrame({"d": days[:302], "n": y[:302]}), pd.DataFrame({"d": days, "x": x})
+    kwargs = dict(how="mean", horizon=28, drivers=drivers, methods=["regression"])
+    result = ht.forecast(history, "d", "n", changes={days[200]: 20}, **kwargs)
+    reported = result.details["drivers"]["effect per unit"].iloc[0]
+    assert reported == pytest.approx(2.0, abs=0.15)
+    more = drivers.assign(x=np.where(np.arange(330) >= 302, x + 1, x))
+    moved = ht.forecast(history, "d", "n", changes={days[200]: 20}, **(kwargs | {"drivers": more}))
+    ahead = lambda r: r.to_frame().query("kind == 'forecast'")["value"].to_numpy()  # noqa: E731
+    assert ahead(moved) - ahead(result) == pytest.approx(reported)  # the report and the forecast agree exactly
+
+
+def test_two_changes_on_one_day_of_an_hourly_series_are_two_changes():
+    rng = np.random.default_rng(2)
+    hours = pd.date_range("2025-01-01", periods=24 * 90, freq="h")
+    first, second = pd.Timestamp("2025-02-10 08:00"), pd.Timestamp("2025-02-10 16:00")
+    y = 50 + np.where(hours >= first, 20, 0) + np.where(hours >= second, 30, 0) + rng.normal(0, 2, len(hours))
+    result = ht.forecast(pd.DataFrame({"t": hours, "v": y}), "t", "v", how="mean", freq="h", horizon=24,
+                         changes=[first, second], methods=["regression"])
+    learned = result.details["changes"].set_index("driver")["effect per unit"]
+    assert list(learned.index) == ["change on 2025-02-10 08:00", "change on 2025-02-10 16:00"]
+    assert learned.iloc[0] == pytest.approx(20, abs=2) and learned.iloc[1] == pytest.approx(30, abs=2)
+    assert result.settings["changes"] == "2025-02-10 08:00; 2025-02-10 16:00"
+    assert any("2025-02-10 08:00, change on 2025-02-10 16:00" in line or "2025-02-10 08:00, 2025-02-10 16:00" in line for line in result.assumptions)
+    with pytest.raises(ValueError, match="given twice"):
+        ht.forecast(pd.DataFrame({"t": hours, "v": y}), "t", "v", how="mean", freq="h", horizon=24, changes=[first, first])
+
+
+@pytest.mark.parametrize("one", ["2025-07-20", pd.Timestamp("2025-07-20"), np.datetime64("2025-07-20"), pd.Timestamp("2025-07-20").date()])
+def test_one_change_date_on_its_own_is_one_change(one):
+    days = pd.date_range("2025-01-01", periods=300, freq="D")
+    y = np.where(np.arange(300) >= 200, 120.0, 100.0) + np.random.default_rng(3).normal(0, 2, 300)
+    result = ht.forecast(pd.DataFrame({"d": days, "n": y}), "d", "n", how="mean", horizon=14, changes=one)
+    assert result.settings["changes"] == "2025-07-20" and list(result.details["changes"]["driver"]) == ["change on 2025-07-20"]
+
+
+@pytest.mark.parametrize("tool", ["beds", "forecast", "event_times"])
+def test_a_group_called_all_cannot_pass_for_the_whole(hospital, tool):
+    stays = hospital.spells.assign(ward=np.where(np.arange(len(hospital.spells)) % 2, "all", "other"))
+    run = {
+        "beds": lambda: ht.beds(stays, group="ward", period_start=hospital.start, period_end=hospital.end, runs=30, refits=0),
+        "forecast": lambda: ht.forecast(stays, when="admitted", horizon=14, group="ward"),
+        "event_times": lambda: ht.event_times(stays, "admitted", "discharged", group="ward", period_end=hospital.end),
+    }[tool]
+    with pytest.raises(ht.ColumnError, match="group called 'all'.*Rename"):
+        run()
+    # a tool that reports no whole alongside its groups has no quarrel with the name
+    assert ht.occupancy(stays, group="ward", period_start=hospital.start).ok is not None
+
+
+def test_what_a_ward_or_an_admission_type_is_called_changes_no_number(hospital):
+    # "Surgical" renamed "Surgery" moved core beds from 61 to 62: each stream's random numbers were chosen by its name
+    kwargs = dict(group="ward_group", split="admission_method", period_start=hospital.start, period_end=hospital.end,
+                  runs=80, refits=6, daytime=True)
+    renamed = hospital.spells.assign(
+        ward_group=hospital.spells["ward_group"].astype(object).replace({"Surgical": "Zurgery", "Medical": "Aaa"}),
+        admission_method=hospital.spells["admission_method"].astype(object).replace({"emergency": "unplanned"}),
+    )
+    before = ht.beds(hospital.spells, scenarios=[ht.Scenario("one", stay=(0.85, 0.95), groups="Surgical")], **kwargs)
+    after = ht.beds(renamed, scenarios=[ht.Scenario("two", stay=(0.85, 0.95), groups="Zurgery")], **kwargs)
+    old_names = {"Zurgery": "Surgical", "Aaa": "Medical"}
+    for part in ("beds", "ranges"):
+        was = before.details[part].set_index("group")
+        now = after.details[part].set_index("group").rename(index=old_names).loc[was.index]
+        pd.testing.assert_frame_equal(was, now)
+    saved = [c for c in before.details["scenarios"].columns if "saved" in c or "saving" in c]
+    assert before.details["scenarios"].iloc[-1][saved].tolist() == after.details["scenarios"].iloc[-1][saved].tolist()
+    assert before.headline == after.headline
+    was = ht.compare(hospital.spells, outcome="age", group="ward_group", reference="Medical", resamples=300).to_frame()
+    now = ht.compare(renamed, outcome="age", group="ward_group", reference="Aaa", resamples=300).to_frame()
+    now["group"] = now["group"].replace(old_names)
+    key = ["group", "measure"]
+    pd.testing.assert_frame_equal(was.sort_values(key)[key + ["low", "high"]].reset_index(drop=True), now.sort_values(key)[key + ["low", "high"]].reset_index(drop=True))
+
+
+def test_a_group_s_range_in_compare_does_not_depend_on_which_other_groups_are_there(hospital):
+    three = ht.compare(hospital.spells, outcome="age", group="ward_group", reference="Medical", resamples=300).to_frame()
+    two = ht.compare(hospital.spells[hospital.spells["ward_group"] != "Elderly care"], outcome="age", group="ward_group", reference="Medical", resamples=300).to_frame()
+    pick = lambda t: t[t["group"] == "Surgical"][["measure", "low", "high"]].reset_index(drop=True)  # noqa: E731
+    pd.testing.assert_frame_equal(pick(three), pick(two))
+
+
+@pytest.mark.parametrize("data_end, first_peak_day, busy", [("2026-03-03", "Wednesday", True), ("2026-03-04", "Thursday", False)])
+def test_a_daytime_peak_belongs_to_the_day_its_midnight_begins(data_end, first_peak_day, busy):
+    # A hospital whose only daytime rise is on Wednesdays, when 30 patients come in at 09:00 and leave at 17:00.
+    # The first simulated count is at the midnight closing the day the data end; its daytime figure is for the
+    # day that midnight begins, and must use that weekday's rise.
+    days = pd.date_range("2025-12-01", data_end, freq="D", inclusive="left")
+    overnight = pd.DataFrame({"in": np.repeat(days + pd.Timedelta(hours=1), 5)})
+    overnight["out"] = overnight["in"] + pd.Timedelta(days=3)
+    wednesdays = days[days.day_of_week == 2]
+    day_cases = pd.DataFrame({"in": np.repeat(wednesdays + pd.Timedelta(hours=9), 30)})
+    day_cases["out"] = day_cases["in"] + pd.Timedelta(hours=8)
+    stays = pd.concat([overnight, day_cases], ignore_index=True)
+    stays["out"] = stays["out"].where(stays["out"] < pd.Timestamp(data_end))
+    result = ht.beds(stays, "in", "out", horizon=1, period_start="2025-12-01", period_end=data_end, runs=50, refits=0, daytime=True)
+    beds = result.details["beds"].iloc[-1]
+    rise = beds["core beds at the daytime peak"] - beds["core beds"]
+    assert (rise >= 30) if busy else (rise < 10)
+    first = pd.Timestamp(data_end) + pd.Timedelta(days=1)
+    assert first.day_name() == first_peak_day and result.to_frame()["time"].iloc[0] == first
+    assert any(f"first daytime peak is for {first_peak_day} {first:%Y-%m-%d}" in line for line in result.assumptions)

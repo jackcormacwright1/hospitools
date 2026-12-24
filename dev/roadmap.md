@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.4.0 is on PyPI. 0.4.1 is built and waiting to
+Status at the time of writing: 0.4.1 is on PyPI. 0.4.2 is built and waiting to
 be released. Real-data validation, listed under 0.2.0, is still to begin.
 
 Two rules shape everything below.
@@ -83,7 +83,7 @@ No new questions answered; the ground the simulators will stand on.
 - [x] Capacity and percentages in `occupancy`
 - [x] Outside drivers in `forecast`, with future values supplied by the caller
 
-## 0.4.1: outputs people can use (built, not yet released)
+## 0.4.1: outputs people can use (released)
 
 - [x] A daytime peak in `beds`, learned from the times of day in the data, refused when the times are not real. Full hourly simulation waits for the ED simulator, where timestamps can be trusted
 - [x] `group=` in `forecast`; a range for a total
@@ -92,7 +92,30 @@ No new questions answered; the ground the simulators will stand on.
 - [x] The shape of a week, by weekday and hour, in `occupancy`
 - [x] `spc` for rates (a count over a denominator) and for numbers that drift
 
-Left over, for a later 0.4.x if wanted:
+## 0.4.2: review fixes (built, not yet released)
+
+- [x] `event_times` gives no figure beyond the time a group was followed for
+- [x] Capacity is checked for each group, not only the whole
+- [x] The driver effects reported are the ones the forecast used
+- [x] Hourly changes are kept apart to the hour; one change date on its own is accepted
+- [x] A group called "all" is refused where a result has a row for the whole
+- [x] Random numbers are chosen by a stream's data, never by a name
+
+## After 0.4.2, from review
+
+Higher priority:
+
+- p-charts and u-charts in `spc`: limits that vary with the denominator
+- Numbers still being followed, at chosen times, in `event_times`, so the evidence behind the tail of a curve can be seen
+- Group forecasts made to add up to an agreed total
+
+Then:
+
+- Forecast changes that apply to one group and not the whole
+- Scenario savings, and ranges, at the daytime peak in `beds`
+- Competing ways of leaving in `event_times`: treated, discharged, removed from a list
+
+Also left over:
 
 - Steadier holiday effects when a holiday has been seen once or twice
 - Limits in `spc` that vary with the denominator (p and u charts)

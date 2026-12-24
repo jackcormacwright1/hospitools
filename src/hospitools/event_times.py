@@ -9,7 +9,7 @@ import pandas as pd
 
 from hospitools._core import read_intervals, record_settings
 from hospitools.charts import Chart, Layer
-from hospitools.columns import MISSING_GROUP, ColumnError, copied_rows_check
+from hospitools.columns import MISSING_GROUP, ColumnError, copied_rows_check, refuse_group_called_all
 from hospitools.results import Check, Result
 
 _UNITS = {"hours": pd.Timedelta(hours=1), "days": pd.Timedelta(days=1), "weeks": pd.Timedelta(days=7)}
@@ -146,9 +146,11 @@ def event_times(
     if not happened.any():
         raise ColumnError(f"no row has a value in {end!r}: nothing has finished, so there is nothing to learn how long it takes from")
 
+    if group:
+        refuse_group_called_all(data["group"], group)
     names = sorted(data["group"].unique()) if group else []
     parts = ([(name, (data["group"] == name).to_numpy()) for name in names] if len(names) > 1 else []) + [(ALL, np.ones(len(data), dtype=bool))]
-    curves, rows, thin, unreached = [], [], [], []
+    curves, rows, thin, unreached, beyond = [], [], [], [], []
     for name, rows_in in parts:
         n, events = int(rows_in.sum()), int(happened[rows_in].sum())
         row = {"group": name, "rows": n, "finished": events, "still waiting": n - events}
@@ -169,12 +171,19 @@ def event_times(
                 row["median high"] = _time_reached(curve, "high", share_left)
                 if np.isnan(row["median"]):
                     unreached.append(str(name))
-        row["longest seen"] = float(length[rows_in].max())
+        longest = float(length[rows_in].max())
+        row["longest seen"] = longest
+        # Past the longest time anyone in the group was followed for, the data say nothing, unless everyone had
+        # finished by then. The curve's last value is where it stopped being measured, not where it stays.
+        open_ended = float(curve["share still waiting"].iloc[-1]) > 0
         for a in at:
-            row[f"share longer than {a:g} {unit}"] = _share_at(curve, "share still waiting", a)
+            known = a <= longest or not open_ended
+            if not known:
+                beyond.append(f"{a:g} {unit} in {name!r} (followed for at most {longest:.3g})")
+            row[f"share longer than {a:g} {unit}"] = _share_at(curve, "share still waiting", a) if known else np.nan
             # the curve's low and high are for the share still waiting, so they carry straight over
-            row[f"share longer than {a:g} {unit} low"] = _share_at(curve, "low", a)
-            row[f"share longer than {a:g} {unit} high"] = _share_at(curve, "high", a)
+            row[f"share longer than {a:g} {unit} low"] = _share_at(curve, "low", a) if known else np.nan
+            row[f"share longer than {a:g} {unit} high"] = _share_at(curve, "high", a) if known else np.nan
         rows.append(row)
     summary = pd.DataFrame(rows)
     out = pd.concat(curves, ignore_index=True)
@@ -222,6 +231,21 @@ def event_times(
             "at least half have finished in every group" if not unreached else f"not reached in: {', '.join(unreached)}",
         ),
     ]
+    if at:
+        checks.append(
+            Check(
+                "every time asked about is within the time people were followed for",
+                not beyond,
+                "all of them"
+                if not beyond
+                else "no figure is given for " + "; ".join(beyond) + ". Nobody was followed that long and some were still "
+                "waiting when the extract was taken, so the data cannot say what share are still waiting by then",
+            )
+        )
+        assumptions.append(
+            "A share still waiting is given only up to the longest time anyone in that group was followed for. Beyond it "
+            "the data are silent, unless everyone had finished by then, and no figure is given."
+        )
     zero = int((length[happened] == 0).sum())
     if zero:
         assumptions.append(f"{zero} rows end at the moment they start and are counted as taking no time.")

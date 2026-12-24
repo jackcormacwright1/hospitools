@@ -35,6 +35,9 @@ when you can. A row with no end is taken to be still open at `period_end`.
 **A failed check** means the answer may be wrong and says why. Read the
 checks before the answer.
 
+**Groups.** A group cannot be called "all" in `beds`, `event_times` or a
+grouped `forecast`: those results use that name for every group together.
+
 ## occupancy
 
 **Question.** How many beds were occupied over time, and how full was that?
@@ -205,6 +208,8 @@ each time asked for; the whole curve.
 - people leave the table for another reason and look unfinished or vanish:
   removed from a list, transferred, died. They need handling before or apart;
 - fewer than half have finished: no median is given, and the result says why;
+- you ask about a time longer than anyone was followed for: no figure is
+  given, and a check says so;
 - things sped up or slowed down during the period: you get the blend.
 
 ## compare

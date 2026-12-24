@@ -27,7 +27,7 @@ import pandas as pd
 
 from hospitools.charts import Chart, Layer
 from hospitools._core import flag_column, read_intervals, record_settings
-from hospitools.columns import MISSING_GROUP, ColumnError, copied_rows_check, whole_number
+from hospitools.columns import MISSING_GROUP, ColumnError, copied_rows_check, refuse_group_called_all, whole_number
 from hospitools.scenarios import BASELINE, Scenario, _ends, check_scenarios, describe
 from hospitools.results import Check, Result
 
@@ -150,13 +150,13 @@ def _sample(pool: _Pool, index: np.ndarray, day: np.ndarray, changes, streams) -
     for change, on in changes:
         if change.long_stay is not None:
             threshold, target, share = change.long_stay
-            eligible = on[day] & (before_caps >= threshold) & (streams(change.key()).random(len(stays)) < share)
+            eligible = on[day] & (before_caps >= threshold) & (streams(change.key(groups=False)).random(len(stays)) < share)
             capped = np.where(eligible, np.minimum(capped, target), capped)
     stays = capped
     diverted = np.zeros(len(stays), dtype=bool)
     for change, on in changes:
         for column, share in sorted(change.divert.items()):
-            chance = streams((change.key(), column)).random(len(stays))
+            chance = streams((change.key(groups=False), column)).random(len(stays))
             diverted |= on[day] & pool.flags[column][index] & (chance < share)
     return np.where(diverted, 0.0, stays).astype(np.int64)
 
@@ -259,6 +259,7 @@ class _Stream:
     in_hospital: np.ndarray  # nights so far of each patient in a bed when the data end
     stays: int
     history: str = "admissions"  # what its lengths of stay were learned from: "admissions", "earlier stays" or "none"
+    code: int = 0  # which random numbers it draws: set from its data, never from what it is called
 
 
 @dataclass
@@ -271,8 +272,19 @@ class _Model:
 
     @property
     def order(self) -> dict[tuple[str, str], int]:
-        """A fixed number for each stream, by name, so that its random numbers do not depend on which others exist."""
-        return {(s.group, s.kind): zlib.crc32(repr((s.group, s.kind)).encode()) for s in self.streams}
+        """A fixed number for each stream, so that its random numbers do not depend on which others exist.
+
+        The number comes from the stream's own data. It used to come from the
+        names of its group and split, so calling a ward "Surgery" instead of
+        "Surgical" moved a bed number by simulation noise.
+        """
+        return {(s.group, s.kind): s.code for s in self.streams}
+
+
+def _fingerprint(stays: pd.DataFrame) -> int:
+    """A number that depends on which stays a stream holds, and on nothing they are called or the order they come in."""
+    days = stays["day"].to_numpy().astype("datetime64[D]").astype("int64")
+    return zlib.crc32(np.sort(days * 100_003 + stays["nights"].to_numpy().astype("int64")).tobytes())
 
 
 def _prepare(table, start, end, group, split, flags, period_start, period_end):
@@ -324,7 +336,7 @@ def _fit(data, begin, finish, flags) -> _Model:
             nights[use], weights[use] / weights[use].sum(), {f: part[flag_column(f)].to_numpy()[use] for f in flags}, finished[use]
         )
         still = data[(data["group"] == group) & (data["kind"] == kind) & ~data["finished"]]
-        streams.append(_Stream(group, kind, len(part) / days, weekday, pool, still["nights"].to_numpy(), len(part)))
+        streams.append(_Stream(group, kind, len(part) / days, weekday, pool, still["nights"].to_numpy(), len(part), code=_fingerprint(part)))
         rate = streams[-1].per_day * weekday[dates.day_of_week]
         expected[kind] = expected.get(kind, 0) + rate
         seen = part["day"].value_counts().reindex(dates, fill_value=0).to_numpy(float)
@@ -354,7 +366,7 @@ def _fit(data, begin, finish, flags) -> _Model:
             pool, history = _Pool(nights[use], weights[use] / weights[use].sum(), flags_held, finished[use]), "earlier stays"
         else:
             pool, history = _Pool(np.array([1]), np.array([1.0]), {f: np.array([False]) for f in flags}, np.array([False])), "none"
-        streams.append(_Stream(group, kind, 0.0, np.ones(7), pool, still["nights"].to_numpy(), 0, history))
+        streams.append(_Stream(group, kind, 0.0, np.ones(7), pool, still["nights"].to_numpy(), 0, history, code=_fingerprint(still)))
         waves.setdefault(kind, (0.0, 0.0))
         surges.setdefault(kind, (0.0, 0.0))
     return _Model(streams, waves, surges, begin, finish)
@@ -624,6 +636,7 @@ def _keep_what_is_known(copy: _Model, model: _Model) -> None:
             stream = original
         else:
             stream.in_hospital = original.in_hospital
+            stream.code = original.code  # the same random numbers as the original, so that the two can be compared
         streams.append(stream)
     copy.streams = streams
     for kind in model.waves:
@@ -747,6 +760,8 @@ def beds(
     flags = sorted({column for s in scenarios for column in s.columns()})
 
     data, begin, finish, notes, columns_used = _prepare(table, start, end, group, split, flags, period_start, period_end)
+    if group:
+        refuse_group_called_all(data["group"], group)
     model = _fit(data, begin, finish, flags)
     groups = sorted({s.group for s in model.streams})
     check_scenarios(scenarios, "beds", _SUPPORTS, groups)
@@ -781,8 +796,9 @@ def beds(
         weekday = np.asarray(nights.day_of_week)
         for row, (name, occupied) in enumerate(({**by_group, ALL: total} if len(by_group) > 1 else {ALL: total}).items()):
             # each simulated day gets the rise of a real day of the same weekday, drawn with its own random numbers
-            rng = np.random.default_rng([seed, 41, zlib.crc32(repr(name).encode())])
             pools = rises[name]
+            # drawn by what the rises are, not by what the group is called
+            rng = np.random.default_rng([seed, 41, zlib.crc32(np.concatenate(pools).astype("int64").tobytes())])
             rise = np.stack([rng.choice(pools[d], size=runs) if len(pools[d]) else np.zeros(runs) for d in weekday], axis=1)
             at_peak = occupied + rise
             for label, share in zip(("core", "escalation"), cover):
@@ -961,6 +977,9 @@ def beds(
             "rise is taken from the data: for every day in the period, the highest count on the hour less the count at "
             "the midnight that began the day, using the admission and discharge times as recorded. Each simulated day is "
             "given the rise of a real day of the same weekday. Patients in and out within a day are in it.",
+            f"Each daytime figure belongs to the day that its midnight begins. The first count is at 00:00 on {nights[0]:%Y-%m-%d}, "
+            f"which closes the day the data end, so the first daytime peak is for {nights[0]:%A} {nights[0]:%Y-%m-%d} and uses "
+            f"the rise seen on {nights[0]:%A}s. The day the data end has no daytime figure.",
             "The rise is only as good as the times. A discharge time entered when the paperwork was done, hours after the "
             "bed emptied, makes the peak look higher than it was. The rise is also taken to be the same whatever a "
             "scenario does and however full the hospital is, so scenario savings are counted at midnight only, and the "

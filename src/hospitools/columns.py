@@ -254,6 +254,19 @@ def label_groups(values: pd.Series) -> tuple[pd.Series, int]:
     return values.astype("string").where(~empty, MISSING_GROUP).astype(str), int(empty.sum())
 
 
+def refuse_group_called_all(labels, column: str) -> None:
+    """Refuse a group whose name is the one a result gives to all groups together.
+
+    A tool that reports each group and the whole in one table calls the whole
+    ``"all"``. A group of that name could not be told from it.
+    """
+    if (pd.Series(labels).astype(str) == "all").any():
+        raise ColumnError(
+            f"{column!r} has a group called 'all', which is the name the result gives to every group together, so the two "
+            "could not be told apart. Rename that group, for example to 'all wards'"
+        )
+
+
 def check_interval(table: pd.DataFrame, start: str, end: str, allow_open: bool = True) -> None:
     """Check that ``end`` is never before ``start``.
 

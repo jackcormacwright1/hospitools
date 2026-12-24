@@ -22,7 +22,7 @@ import pandas as pd
 from hospitools.calendars import holiday_groups
 from hospitools.charts import Chart, Layer
 from hospitools._core import monday_of, read_intervals, record_settings, steps, whole_weeks
-from hospitools.columns import MISSING_GROUP, ColumnError, as_moment, copied_rows_check, finite_numbers, resolve_columns, whole_number
+from hospitools.columns import MISSING_GROUP, ColumnError, as_moment, refuse_group_called_all, copied_rows_check, finite_numbers, resolve_columns, whole_number
 from hospitools.results import Check, Result
 
 _SEASON = {"h": 168, "D": 7, "W": 1}  # how many steps before the weekly pattern repeats
@@ -412,6 +412,8 @@ def _with_drivers(name, y, dates, future, ctx):
     if ctx.get("drivers") is None:
         return _METHODS[name](y, dates, future, ctx)
     effects, centre = _driver_effects(y, dates, ctx)
+    if ctx.get("record") is not None:
+        ctx["record"]["effects"] = effects  # the ones the forecast is built on, to be reported and no others
     cleaned = y - (ctx["drivers"].reindex(dates).to_numpy() - centre) @ effects
     ahead = _METHODS[name](cleaned, dates, future, ctx)
     return ahead + (ctx["drivers"].reindex(future).to_numpy() - centre) @ effects
@@ -423,12 +425,14 @@ def _read_changes(changes, dates, future, freq):
     learned = pd.DataFrame(index=everything)
     if changes is None:
         return learned, None
-    if isinstance(changes, (str, pd.Timestamp)):
-        changes = [changes]
     stated = pd.Series(0.0, index=everything)
+    seen_at = set()
     room = 2 * _SEASON[freq]
     for change in changes:
         moment = as_moment(change, "changes")
+        if moment in seen_at:
+            raise ValueError(f"the change at {_when(moment, freq)} is given twice")
+        seen_at.add(moment)
         position = int(np.searchsorted(everything, moment))
         if isinstance(changes, Mapping):
             size = changes[change]
@@ -451,8 +455,13 @@ def _read_changes(changes, dates, future, freq):
                 f"the change on {moment:%Y-%m-%d} has fewer than {room} {_UNIT[freq]}s of history on one side of it: too few to "
                 "tell a step from an ordinary run of high or low values. State its size yourself, or leave it out"
             )
-        learned[f"change on {moment:%Y-%m-%d}"] = (np.arange(len(everything)) >= position).astype(float)
+        learned[f"change on {_when(moment, freq)}"] = (np.arange(len(everything)) >= position).astype(float)
     return learned, (stated if isinstance(changes, Mapping) and len(changes) else None)
+
+
+def _when(moment: pd.Timestamp, freq: str) -> str:
+    """A moment as text, to the hour when forecasting by the hour: two changes on one day are two changes."""
+    return f"{moment:%Y-%m-%d %H:%M}" if freq == "h" else f"{moment:%Y-%m-%d}"
 
 
 def _t_quantile(p: float, df: int) -> float:
@@ -473,6 +482,7 @@ def _by_group(table, group, **arguments):
     if not isinstance(table, pd.DataFrame) or group not in table.columns:
         raise ColumnError(f"the table has no column called {group!r} to forecast by")
     labels = table[group].astype(object).where(table[group].notna(), MISSING_GROUP).astype(str)
+    refuse_group_called_all(labels, group)
     names = sorted(labels.unique())
     if len(names) > 50:
         raise ColumnError(f"{group!r} has {len(names)} different values: too many to forecast one by one. Use a broader grouping")
@@ -752,6 +762,8 @@ def forecast(
     if how != "count" and not value:
         raise ValueError(f"how={how!r} needs a value column")
     names = _resolve_methods(methods)
+    if isinstance(changes, (str, pd.Timestamp, np.datetime64)) or hasattr(changes, "isoformat"):
+        changes = [changes]  # one date on its own
     if group is not None:
         return _by_group(
             table, group, when=when, value=value, how=how, freq=freq, horizon=horizon, level=level, methods=methods,
@@ -836,7 +848,8 @@ def forecast(
         mae = {method: float(np.abs(chosen_errors).mean())}
         backtest = pd.DataFrame(columns=["method", "mean absolute error", "bias", "seconds", "chosen"])
 
-    point = _run(method, y, dates, future, ctx)
+    used: dict = {}
+    point = _run(method, y, dates, future, ctx | {"record": used})
     if folds:
         low, high, plan_shift = _quantiles(chosen_errors, [tail, 1 - tail, plan_at])
         widens = bool(np.ptp(_spread(chosen_errors)) > 0)
@@ -912,7 +925,7 @@ def forecast(
         when_stated = stated.index[steps_stated != 0]
         assumptions.append(
             "A change of your own is applied as given, not learned: "
-            + "; ".join(f"{steps_stated[stated.index.get_loc(t)]:+g} per {unit} from {t:%Y-%m-%d}" for t in when_stated)
+            + "; ".join(f"{steps_stated[stated.index.get_loc(t)]:+g} per {unit} from {_when(t, freq)}" for t in when_stated)
             + ". The forecast is right about it only if you are, and the interval allows nothing for its size being wrong."
         )
     if supplied_drivers:
@@ -1040,11 +1053,10 @@ def forecast(
         )
     if ctx["drivers"] is not None:
         laid = ctx["drivers"]
-        cleaned = y
-        if groups:
-            counts = _holiday_counts(groups, dates, freq)
-            cleaned = _apply_holidays(y, counts, _holiday_effects(y, counts, _SEASON[freq], never_negative), never_negative, undo=True)
-        effects, _ = _driver_effects(cleaned, dates, ctx)
+        # the effects reported are the very ones the forecast used: worked out once, after holidays and any change
+        # of stated size had been taken out. Working them out again here, by another route, once gave a different
+        # and wrong figure for a forecast that was itself right.
+        effects = used["effects"]
         past, coming = laid.iloc[: len(dates)], laid.iloc[len(dates) :]
         swing = past.std().to_numpy()
         beyond = ((coming.min() < past.min()) | (coming.max() > past.max())).to_numpy()
@@ -1133,7 +1145,7 @@ def forecast(
         under_cost=under_cost, name=name, period_start=period_start, period_end=period_end,
         drivers=supplied_drivers or None, drivers_when=drivers_when,
         changes=None if changes is None else "; ".join(
-            f"{as_moment(c, 'changes'):%Y-%m-%d}" + (f": {changes[c]:+g}" if isinstance(changes, Mapping) else "") for c in changes
+            _when(as_moment(c, "changes"), freq) + (f": {changes[c]:+g}" if isinstance(changes, Mapping) else "") for c in changes
         ),
     )
     return Result("forecast", headline, out, assumptions, checks, details=details, settings=settings, _plotter=_plot)

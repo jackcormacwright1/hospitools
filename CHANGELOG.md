@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.4.2 (not yet released)
+
+Fixes to 0.4.1. Three of them corrected answers that were wrong with every
+check passing.
+
+### Fixed
+
+- **`event_times` gave figures beyond the time anyone was followed for.**
+  With 40 of 100 still waiting at 14 days it reported "40% still waiting
+  after 365 days", with a range. The curve's last value was being carried on
+  for ever. A share is now given only up to the longest time anyone in that
+  group was followed for, unless everyone had finished by then. Beyond it
+  the figure is empty and a check fails, naming the group and the time.
+- **A ward over its own beds was hidden by the whole.** With capacity given
+  by group, the check "occupancy never exceeds the beds given" looked only at
+  the hospital total. It now checks every group against its own beds and
+  names each one over, with how often and by how much.
+- **`forecast` could report a driver effect it had not used.** With a change
+  of stated size as well as a driver, the effect was worked out a second time
+  for the report by a different route. The forecast was right and its
+  explanation wrong (5.37 reported for an effect of 2). The effects reported
+  are now the ones the forecast was built on.
+- **Two changes on the same day of an hourly forecast were merged into one.**
+  Changes are now named to the hour when forecasting by the hour, and giving
+  the same moment twice is refused.
+- `forecast(changes=...)` failed when given one date on its own, as text or
+  as a timestamp.
+- **A group called "all"** could not be told from the row for every group
+  together. `beds`, `event_times` and `forecast(group=...)` now refuse it and
+  say to rename it.
+- **Renaming a ward or an admission type changed seeded results.** Each
+  stream's random numbers were chosen by its name, so "Surgical" renamed
+  "Surgery" moved a bed number by simulation noise. They are now chosen by
+  the stream's own data. The same was true of the ranges in `compare`, which
+  also moved when another group was added to the table. **Seeded results from
+  `beds` and ranges from `compare` therefore differ from 0.4.1, by simulation
+  noise: a bed or so, and the last digit or two of a range.**
+
+### Changed
+
+- The daytime figures in `beds` now say which day each belongs to: the day
+  its midnight begins. The first is for the day after the data end.
+
 ## 0.4.1
 
 The outputs the roadmap listed after 0.4.0. Nothing that 0.4.0 computed has
