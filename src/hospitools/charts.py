@@ -39,6 +39,8 @@ class Chart:
     ylabel: str = ""
     layers: list[Layer] = field(default_factory=list)
     zero_line: bool = False
+    whole_x: bool = False  # the x axis counts things, so it has no halves
+    x_end: float | None = None  # where to stop the x axis, when the data run on far past anything worth seeing
 
 
 def _check_colours(colours) -> tuple[str, ...]:
@@ -108,7 +110,7 @@ def _draw_matplotlib(chart: Chart, colours, ax):
     except ImportError as err:  # pragma: no cover - depends on the environment
         raise ImportError("still charts need matplotlib: pip install 'hospitools[plot]'") from err
     if ax is None:
-        _, ax = plt.subplots(figsize=(9, 4))
+        _, ax = plt.subplots(figsize=(9, 4), layout="constrained")
     for layer in chart.layers:
         colour = _colour(layer, colours)
         if layer.kind == "band":
@@ -124,8 +126,16 @@ def _draw_matplotlib(chart: Chart, colours, ax):
     if chart.zero_line:
         ax.axhline(0, color="0.4", linewidth=1)
     if len(chart.layers) > 1:
-        # under the plot, so it can never sit on top of the data
-        ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.1), ncol=min(len(chart.layers), 4))
+        # under the plot, so it can never sit on top of the data; as many to a row as fit in the width
+        longest = max(len(str(layer.label)) for layer in chart.layers)
+        across = max(1, min(len(chart.layers), 4, 80 // (longest + 6)))
+        ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.22 if chart.xlabel else -0.1), ncol=across)
+    if chart.whole_x:
+        from matplotlib.ticker import MaxNLocator
+
+        ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+    if chart.x_end is not None:
+        ax.set_xlim(left=0, right=chart.x_end)
     ax.set_title(chart.title)
     ax.set_xlabel(chart.xlabel)
     ax.set_ylabel(chart.ylabel)
@@ -185,6 +195,10 @@ def _draw_plotly(chart: Chart, colours):
     )
     if chart.zero_line:
         figure.add_hline(y=0, line_width=1, line_color="#666666")
+    if chart.whole_x:
+        figure.update_xaxes(tickformat=",d", dtick=1)
+    if chart.x_end is not None:
+        figure.update_xaxes(range=[0, chart.x_end])
     return figure
 
 

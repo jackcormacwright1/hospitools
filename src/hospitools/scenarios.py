@@ -13,7 +13,7 @@ import pandas as pd
 from hospitools.columns import as_moment
 
 # what each field changes, in the words of dev/core-conventions.md
-KINDS = {"admissions": "demand", "stay": "duration", "long_stay": "duration", "divert": "routing"}
+KINDS = {"admissions": "demand", "stay": "duration", "long_stay": "duration", "divert": "routing", "staff": "capacity", "capacity": "capacity"}
 
 
 @dataclass(frozen=True)
@@ -49,6 +49,16 @@ class Scenario:
         When the change holds: patients admitted from ``starts`` up to, but
         not including, ``ends``. Leave out for "from the beginning" and
         "for good".
+    staff
+        For a simulator with staff (``ed``): how many more are on duty.
+        ``1`` is one more at every hour, ``-1`` one fewer. A list of 24
+        numbers is the change at each hour of the day, from midnight:
+        ``[0] * 16 + [1] * 8`` is one more from 4pm to midnight.
+    capacity
+        For a simulator with staff: multiplies how many patients the staff
+        on duty can see in an hour. ``1.1`` is a tenth more at every hour;
+        24 numbers are the multiplier at each hour of the day. Use it where
+        you know the capacity and not the headcount.
 
     Examples
     --------
@@ -68,6 +78,8 @@ class Scenario:
     groups: tuple[str, ...] | None = None
     starts: str | pd.Timestamp | None = None
     ends: str | pd.Timestamp | None = None
+    staff: float | tuple | None = None
+    capacity: float | tuple | None = None
     _parts: tuple = field(default=(), repr=False, compare=False)
 
     def __post_init__(self):
@@ -97,6 +109,24 @@ class Scenario:
                 raise ValueError("long_stay needs a target of at least 1 night and no more than the threshold")
             if not 0 <= share <= 1:
                 raise ValueError("the long_stay share must be between 0 and 1")
+        if self.staff is not None:
+            hours = tuple(self.staff) if isinstance(self.staff, (tuple, list, np.ndarray)) else (self.staff,) * 24
+            if len(hours) != 24 or any(isinstance(v, (bool, np.bool_)) or not isinstance(v, (int, float, np.integer, np.floating)) or v != int(v) for v in hours):
+                raise ValueError(
+                    f"staff must be a whole number of people (1 is one more at every hour), or 24 of them, one for each hour "
+                    f"of the day from midnight; got {self.staff!r}"
+                )
+            hours = tuple(int(v) for v in hours)
+            object.__setattr__(self, "staff", None if not any(hours) else hours[0] if len(set(hours)) == 1 else hours)
+        if self.capacity is not None:
+            hours = tuple(self.capacity) if isinstance(self.capacity, (tuple, list, np.ndarray)) else (self.capacity,) * 24
+            if len(hours) != 24 or any(isinstance(v, (bool, np.bool_)) or not isinstance(v, (int, float, np.integer, np.floating)) or not 0 < v < float("inf") for v in hours):
+                raise ValueError(
+                    f"capacity must be a positive multiplier (1.1 is a tenth more at every hour), or 24 of them, one for each "
+                    f"hour of the day from midnight; got {self.capacity!r}"
+                )
+            hours = tuple(float(v) for v in hours)
+            object.__setattr__(self, "capacity", None if all(v == 1 for v in hours) else hours[0] if len(set(hours)) == 1 else hours)
         if self.groups is not None:
             groups = (self.groups,) if isinstance(self.groups, str) else tuple(str(g) for g in self.groups)
             if not groups:
@@ -156,7 +186,7 @@ class Scenario:
             for label in ("admissions", "stay"):
                 low, high = _ends(getattr(part, label))
                 sizes[label] = low if low == high else (low + high) / 2 if rng is None else float(rng.uniform(low, high))
-            return Scenario(part.name, divert=part.divert, long_stay=part.long_stay, groups=part.groups, starts=part.starts, ends=part.ends, **sizes)
+            return Scenario(part.name, divert=part.divert, long_stay=part.long_stay, groups=part.groups, starts=part.starts, ends=part.ends, staff=part.staff, capacity=part.capacity, **sizes)
 
         if not self._parts:
             return fixed(self)
@@ -173,6 +203,10 @@ class Scenario:
         """
         content = (self.admissions, self.stay, tuple(sorted(self.divert.items())), self.long_stay, self.groups if groups else None,
                    str(self.starts), str(self.ends))
+        if self.staff is not None:  # added to the key only when used, so that every key from before it existed is unchanged
+            content += (self.staff,)
+        if self.capacity is not None:
+            content += ("capacity", self.capacity)
         return zlib.crc32(repr(content).encode())
 
     def kinds(self) -> set[str]:
@@ -184,6 +218,22 @@ class Scenario:
             if part.starts is not None or part.ends is not None:
                 found.add("timing")
         return found
+
+    def staff_by_hour(self) -> np.ndarray:
+        """The change in staff at each hour of the day, every part added together."""
+        total = np.zeros(24, dtype=int)
+        for part in self.parts:
+            if part.staff is not None:
+                total += np.asarray(part.staff if isinstance(part.staff, tuple) else (part.staff,) * 24, dtype=int)
+        return total
+
+    def capacity_by_hour(self) -> np.ndarray:
+        """What capacity is multiplied by at each hour of the day, every part multiplied together."""
+        total = np.ones(24)
+        for part in self.parts:
+            if part.capacity is not None:
+                total = total * np.asarray(part.capacity if isinstance(part.capacity, tuple) else (part.capacity,) * 24, dtype=float)
+        return total
 
     def columns(self) -> set[str]:
         """The yes/no columns this scenario needs in the table."""
@@ -241,7 +291,14 @@ def describe(scenarios) -> pd.DataFrame:
                         "ends": part.ends.strftime("%Y-%m-%d") if part.ends is not None else "for good",
                     }
                 )
-    return pd.DataFrame(rows)
+    table = pd.DataFrame(rows)
+    staffed = [part.staff for scenario in scenarios for part in scenario.parts for _ in (sorted(part.divert.items()) or [None])]
+    if any(change is not None for change in staffed):
+        table.insert(4, "staff added", [None if c is None else c if isinstance(c, int) else ", ".join(str(v) for v in c) + " (by hour from midnight)" for c in staffed])
+    faster = [part.capacity for scenario in scenarios for part in scenario.parts for _ in (sorted(part.divert.items()) or [None])]
+    if any(change is not None for change in faster):
+        table.insert(4, "capacity multiplied by", [None if c is None else c if isinstance(c, float) else ", ".join(f"{v:g}" for v in c) + " (by hour from midnight)" for c in faster])
+    return table
 
 
 def check_scenarios(scenarios, tool: str, supports: set[str], groups=None) -> list[Scenario]:

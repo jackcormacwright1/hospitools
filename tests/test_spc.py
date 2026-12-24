@@ -148,7 +148,7 @@ def test_a_rate_is_the_sum_over_the_sum_of_the_denominator():
     result = ht.spc(twice, when="week", value="falls", denominator="bed_days", per=1000, period_end=end)
     points = result.to_frame()
     assert points["value"].to_numpy() == pytest.approx(1000 * table["falls"].to_numpy() / table["bed_days"].to_numpy())
-    assert {c.name: c.passed for c in result.checks}["the denominators are of similar size"] is True
+    assert "the denominators are of similar size" not in {c.name for c in result.checks}  # each point has its own limits now
     assert "counts are large enough for this kind of chart" not in {c.name for c in result.checks}
     assert result.settings["denominator"] == "bed_days" and any("times 1000" in line for line in result.assumptions)
 
@@ -157,7 +157,8 @@ def test_denominators_of_very_different_size_fail_a_check_and_zero_is_refused():
     rng = np.random.default_rng(7)
     table = weekly(rng.poisson(30, 40).astype(float)).assign(n=np.where(np.arange(40) % 2, 400.0, 4000.0))
     end = table["week"].iloc[-1] + pd.Timedelta(days=7)
-    check = {c.name: c for c in ht.spc(table, "week", "value", denominator="n", period_end=end).checks}["the denominators are of similar size"]
+    # a chart of changes still has one set of limits for every point, so it still says when the denominators differ
+    check = {c.name: c for c in ht.spc(table, "week", "value", denominator="n", chart="changes", period_end=end).checks}["the denominators are of similar size"]
     assert check.passed is False and "marked too readily" in check.detail
     with pytest.raises(ht.ColumnError, match="nothing to divide by"):
         ht.spc(table.assign(n=np.where(np.arange(40) == 5, 0.0, 100.0)), "week", "value", denominator="n", period_end=end)
@@ -182,3 +183,73 @@ def test_a_number_that_drifts_is_charted_by_its_changes():
     assert any("change since the week before" in line for line in as_changes.assumptions)
     with pytest.raises(ValueError, match="chart must be"):
         chart(size, chart="differences")
+
+
+# ---- limits that follow the denominator (0.5.0) -------------------------------------------------
+
+
+def breaches(seed, weeks=80, share=0.12, wobble=0.0, scale=1, step=0.0):
+    """Weekly breaches over attendances, where some weeks have twenty times the attendances of others."""
+    rng = np.random.default_rng(seed)
+    n = rng.choice([40, 60, 400, 900], size=weeks) * scale
+    p = np.full(weeks, share) + rng.normal(0, wobble, weeks)
+    p[weeks * 5 // 8 :] += step
+    table = pd.DataFrame({"week": pd.date_range("2024-01-01", periods=weeks, freq="7D"), "breaches": rng.binomial(n, np.clip(p, 0.01, 0.9)), "attendances": n})
+    return table, table["week"].iloc[-1] + pd.Timedelta(days=7)
+
+
+def test_a_share_has_limits_that_are_wider_where_the_denominator_is_smaller():
+    table, end = breaches(1)
+    result = ht.spc(table, "week", "breaches", denominator="attendances", per=100, period_end=end)
+    points = result.to_frame()
+    width = (points["upper limit"] - points["lower limit"]).to_numpy()
+    n = table["attendances"].to_numpy()
+    assert width[n == 40].min() > 2 * width[n == 900].max()
+    # the centre is all the breaches over all the attendances, not the average of the weekly shares
+    assert points["average"].iloc[0] == pytest.approx(100 * table["breaches"].sum() / table["attendances"].sum())
+    assert points["average"].iloc[0] != pytest.approx(points["value"].mean(), rel=1e-4)
+    assert (points["lower limit"] >= 0).all() and (points["upper limit"] <= 100).all()
+    assert "differ by week" in result.headline["limits"] and any("binomial" in line for line in result.assumptions)
+
+
+def test_a_steady_share_is_not_marked_just_because_some_weeks_are_small():
+    """With one set of limits for every week, the small weeks were marked; with their own limits they are not."""
+    marked, marked_small = [], []
+    for seed in range(30):
+        table, end = breaches(seed)
+        points = ht.spc(table, "week", "breaches", denominator="attendances", period_end=end).to_frame()
+        marked.append(points["outside the limits"].mean())
+        marked_small.append(points.loc[(table["attendances"] <= 60).to_numpy(), "outside the limits"].mean())
+    assert np.mean(marked) < 0.01 and np.mean(marked_small) < 0.015
+
+
+def test_big_counts_that_vary_more_than_chance_do_not_mark_every_point():
+    """A real service wobbles from week to week. Limits from chance alone would mark most weeks of a big department."""
+    table, end = breaches(4, wobble=0.03, scale=20)
+    result = ht.spc(table, "week", "breaches", denominator="attendances", period_end=end)
+    points = result.to_frame()
+    share = table["breaches"].sum() / table["attendances"].sum()
+    by_chance = 3 * np.sqrt(share * (1 - share) / table["attendances"])
+    assert (np.abs(table["breaches"] / table["attendances"] - share) > by_chance).mean() > 0.5  # what chance alone would mark
+    assert points["outside the limits"].mean() < 0.05
+    assert any("Laney" in line for line in result.assumptions)
+
+
+def test_a_real_rise_in_a_share_is_still_found_and_a_rate_uses_poisson_limits():
+    table, end = breaches(3, step=0.08)
+    result = ht.spc(table, "week", "breaches", denominator="attendances", baseline=40, better="lower", period_end=end)
+    after = result.to_frame().iloc[50:]
+    assert (after["signal"] == "concern").mean() > 0.8
+    rng = np.random.default_rng(8)
+    falls = pd.DataFrame({"week": table["week"], "falls": rng.poisson(6, 80) + 5000.0, "bed_days": rng.choice([900.0, 4500.0], 80)})
+    rate = ht.spc(falls, "week", "falls", denominator="bed_days", per=1000, period_end=end)  # more falls than bed days: a rate, not a share
+    assert any("Poisson" in line for line in rate.assumptions)
+
+
+def test_the_scale_of_the_top_of_a_rate_does_not_change_what_is_marked():
+    table, end = breaches(5, wobble=0.02)
+    one = ht.spc(table.assign(breaches=table["breaches"] * 100.0), "week", "breaches", denominator="attendances", period_end=end).to_frame()
+    pence = ht.spc(table.assign(breaches=table["breaches"] * 10000.0), "week", "breaches", denominator="attendances", period_end=end).to_frame()
+    assert pence["upper limit"].to_numpy() == pytest.approx(100 * one["upper limit"].to_numpy())
+    kinds = ["outside the limits", "shift", "trend", "close to a limit"]
+    assert (one[kinds].to_numpy() == pence[kinds].to_numpy()).all()

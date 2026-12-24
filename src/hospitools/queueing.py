@@ -68,10 +68,10 @@ def _row(arrivals: float, service: float, servers: int, within: float) -> dict:
 def _plot(result: Result) -> Chart:
     table = result.table
     table = table[np.isfinite(table["mean wait"])]
-    chart = Chart(title="Waiting, by number of servers", xlabel="servers", ylabel="share")
+    chart = Chart(title="Waiting, by number of servers", xlabel="servers", ylabel="share", whole_x=True)
     chart.layers = [
         Layer("line", "chance of waiting", table["servers"], table["chance of waiting"], colour=0),
-        Layer("line", "share waiting no longer than the limit", table["servers"], table["share waiting no longer than the limit"], colour=1),
+        Layer("line", "served within the limit", table["servers"], table["share waiting no longer than the limit"], colour=1),
         Layer("line", "share of time busy", table["servers"], table["share of time busy"], colour=None, dashed=True),
     ]
     return chart

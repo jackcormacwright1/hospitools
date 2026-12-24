@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.4.2 is on PyPI. 0.4.3 is built and waiting to
+Status at the time of writing: 0.4.3 is on PyPI. 0.5.0 is built and waiting to
 be released. Real-data validation, listed under 0.2.0, is still to begin.
 
 Two rules shape everything below.
@@ -101,7 +101,7 @@ No new questions answered; the ground the simulators will stand on.
 - [x] A group called "all" is refused where a result has a row for the whole
 - [x] Random numbers are chosen by a stream's data, never by a name
 
-## 0.4.3: review fixes (built, not yet released)
+## 0.4.3: review fixes (released)
 
 - [x] An admission type's busy and quiet spells are chosen by its data, not by where its name falls in the alphabet
 - [x] Two wards with the same history get separate random numbers
@@ -109,13 +109,13 @@ No new questions answered; the ground the simulators will stand on.
 
 ## After 0.4.2, from review
 
-Higher priority:
+Done in 0.5.0:
 
-- p-charts and u-charts in `spc`: limits that vary with the denominator
-- Numbers still being followed, at chosen times, in `event_times`, so the evidence behind the tail of a curve can be seen
-- Group forecasts made to add up to an agreed total
+- [x] p-charts and u-charts in `spc`: limits that vary with the denominator, with Laney's correction
+- [x] Numbers still being followed, at chosen times, in `event_times`, so the evidence behind the tail of a curve can be seen
+- [x] Group forecasts made to add up to the whole, and a forecast scaled to an agreed total
 
-Then:
+Still to do:
 
 - Forecast changes that apply to one group and not the whole
 - Scenario savings, and ranges, at the daytime peak in `beds`
@@ -124,14 +124,26 @@ Then:
 Also left over:
 
 - Steadier holiday effects when a holiday has been seen once or twice
-- Limits in `spc` that vary with the denominator (p and u charts)
 - Ranges from refitting, and scenario savings, for the daytime peak in `beds`
-- Group forecasts made to add up to the whole
 
-## 0.5.0: emergency department
+## 0.5.0: emergency department (built, not yet released)
 
-- `ed` simulator: arrivals by hour, acuity streams, staffing by shift, time in department
-- Ships with `refits`, and with `queue` (analytic queueing answers) as its independent check
+- [x] `ed` simulator: arrivals by hour of the week, streams, staffing by hour, time in department
+- [x] Ships with `refits`, and with `queue` as its independent check, run every time
+- [x] `Scenario(staff=...)` and `Scenario(capacity=...)`: the first capacity changes
+- [x] `seen=`: capacity learned from first-seen times, so the minutes need not be known
+- [x] `synthetic.make_ed`: a department with a real queue, simulated by different code, so that the true effect of a change is known
+- [x] Printing rounds; chart legends fit; whole-number axes; the review's three higher-priority items
+
+Left out of `ed` on purpose, in rough order of how much they matter:
+
+- Seeing the sickest first (priority by stream). Everyone is seen in order of arrival
+- A second resource: cubicles, or a bed for patients being admitted (that link is 0.9.0)
+- Capacity learned for each day of the week, not only each hour of the day
+- Evidence on whether a new clinician works at the rate of those already there: periods when staffing changed for reasons other than demand
+- Clinician time that varies less, or more, than its average
+- Growth, season and bank holidays in the arrivals (take them from `forecast`)
+- Scenarios that change the minutes, or the time needing no clinician
 
 ## 0.6.0: theatres
 

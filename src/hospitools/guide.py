@@ -15,6 +15,7 @@ _TOOLS = [
     ("spc", "Has anything really changed? A control chart that tells change from ordinary variation."),
     ("event_times", "How long does it take, counting the ones that have not finished yet?"),
     ("queue", "What does queueing theory say about waits and the servers needed?"),
+    ("ed", "What does time in the emergency department look like under this demand and this staffing?"),
 ]
 
 
@@ -80,9 +81,10 @@ def demo(path="hospitools-demo") -> Path:
     pathlib.Path
         The folder.
 
-    The example data are made up by ``hospitools.synthetic.make_hospital``: no
-    real patient is in them. They cover one year from 2025-01-01, taken at
-    2026-01-01.
+    The example data are made up by ``hospitools.synthetic.make_hospital`` and
+    ``make_ed``: no real patient is in them. The hospital's tables cover one
+    year from 2025-01-01, taken at 2026-01-01; the emergency department's
+    covers twelve weeks from 2025-04-07.
 
     Examples
     --------
@@ -90,7 +92,7 @@ def demo(path="hospitools-demo") -> Path:
     >>> folder = ht.demo(tempfile.mkdtemp() + "/demo")  # doctest: +ELLIPSIS
     Wrote ...
     >>> sorted(p.name for p in folder.iterdir())
-    ['01_first_look.ipynb', '02_your_own_table.ipynb', '03_more_tools.ipynb', 'GUIDE.md', 'START_HERE.md', 'data']
+    ['01_first_look.ipynb', '02_your_own_table.ipynb', '03_more_tools.ipynb', '04_emergency_department.ipynb', 'GUIDE.md', 'START_HERE.md', 'data']
     """
     from importlib import resources
 
@@ -103,7 +105,7 @@ def demo(path="hospitools-demo") -> Path:
     if not notebooks:
         raise FileNotFoundError(f"the tutorials are missing from this install of hospitools. They are also at {REPOSITORY}")
     guides = ["START_HERE.md", "GUIDE.md"]
-    names = guides + [p.name for p in notebooks] + ["data/stays.csv", "data/attendances.csv"]
+    names = guides + [p.name for p in notebooks] + ["data/stays.csv", "data/attendances.csv", "data/department.csv"]
     there = [name for name in names if (folder / name).exists()]
     if there:
         raise FileExistsError(
@@ -118,7 +120,9 @@ def demo(path="hospitools-demo") -> Path:
     hospital = hospitools.synthetic.make_hospital(seed=1, days=365, scale=0.5, start="2025-01-01")
     hospital.spells.to_csv(folder / "data" / "stays.csv", index=False)
     hospital.ed_attendances.to_csv(folder / "data" / "attendances.csv", index=False)
-    print(f"Wrote 2 guides, {len(notebooks)} notebooks and 2 example tables to {folder.resolve()}")
+    department = hospitools.synthetic.make_ed(seed=1, days=84, scale=0.5)
+    department.attendances.to_csv(folder / "data" / "department.csv", index=False)
+    print(f"Wrote 2 guides, {len(notebooks)} notebooks and 3 example tables to {folder.resolve()}")
     print("Read START_HERE.md (one minute), then open 01_first_look.ipynb.")
     print('The notebooks need charts and Jupyter: pip install "hospitools[plot]" jupyter')
     return folder

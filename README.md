@@ -3,11 +3,11 @@
 Analysis and simulation tools for hospital operations, in Python.
 
 Give it your own table, say which columns to use, and get an answer with its
-assumptions and checks attached. Seven tools so far: bed occupancy, forecasting,
-a bed simulator, group comparison, control charts, time-to-event summaries and
-queueing formulas.
+assumptions and checks attached. Eight tools so far: bed occupancy, forecasting,
+a bed simulator, group comparison, control charts, time-to-event summaries,
+queueing formulas and an emergency department simulator.
 
-**Status: alpha (0.4).** The tools work and are tested against a synthetic
+**Status: alpha (0.5).** The tools work and are tested against a synthetic
 hospital whose true numbers are known. The interface may still change.
 
 A worked tour is in [examples/first_look.ipynb](examples/first_look.ipynb).
@@ -61,6 +61,7 @@ same way.
 | `ht.spc` | Has anything really changed, or is this ordinary variation? |
 | `ht.event_times` | How long does it take, counting the ones not finished yet? |
 | `ht.queue` | What does queueing theory say about waits and the servers needed? |
+| `ht.ed` | What would a change in staffing or demand do to time in the emergency department? |
 
 ### Occupancy against the beds there are
 
@@ -309,6 +310,46 @@ fewest servers that meet a target. It assumes a steady arrival rate, which is
 rarely true of a hospital, and says so. Use it for a first answer and as a
 check on anything more elaborate.
 
+### What would one more clinician do?
+
+```python
+result = ht.ed(
+    attendances, start="arrived", end="departed", seen="first_seen",
+    staff=[4] * 8 + [8] * 4 + [10] * 8 + [7] * 4,      # clinicians on duty, by hour from midnight
+    scenarios=[ht.Scenario("one more clinician", staff=1),
+               ht.Scenario("one more, 4pm to midnight", staff=[0] * 16 + [1] * 8),
+               ht.Scenario("5 to 10% more arrivals", admissions=(1.05, 1.10))],
+)
+result.details["compared"]     # each scenario beside the baseline, with ranges
+result.details["capacity"]     # patients an hour the department can see, learned hour by hour
+result.details["fit"]          # the simulated times beside the ones in your table
+```
+
+A patient-by-patient simulation. Patients arrive as they did in your table,
+wait in order for a clinician on duty, are seen, and then spend whatever time
+is left in your table's figures on things that need no clinician. The
+baseline therefore matches your department, and a scenario changes only the
+queue for a clinician.
+
+**Capacity is learned from the first-seen time.** While patients are
+waiting, every clinician is busy, so the rate at which patients are picked up
+then is the department's capacity. With your rota that gives how many
+patients an hour one clinician sees, and so what one more adds. With no rota,
+give rough `minutes` instead, or use `Scenario(capacity=1.1)` for a tenth
+more capacity. Checks compare the simulated wait to be seen with the recorded
+one, the rota with the capacity measured hour by hour, and the two ways of
+measuring capacity with each other.
+
+**Without a first-seen time** you give both the rota and the clinician
+`minutes` per patient, and the answer leans on both;
+`.details["if the minutes were different"]` shows how far. A wait for a
+cubicle, a scan or a bed is not shortened by more clinicians either way, and
+a new clinician is taken to work at the same rate as those already there.
+
+`ht.synthetic.make_ed()` makes a department whose waits come from a real
+queue, simulated by different code, so the simulator is tested against the
+true effect of a change in staffing.
+
 ## Charts
 
 Every result draws its own chart with `result.plot()`.
@@ -383,8 +424,8 @@ Nothing in it is real patient data.
 
 ## Planned
 
-Simulators for the emergency department, theatre sessions, waiting lists and
-clinics, and an analyser for association. The plans are in
+Simulators for theatre sessions, waiting lists and clinics, and an analyser
+for association. The plans are in
 [dev/](dev/README.md), and changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Install

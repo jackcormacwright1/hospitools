@@ -7,13 +7,26 @@ and ``.plot()``.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from hospitools.charts import draw
+
+
+def _shown(value) -> str:
+    """A headline value as it is printed: a decimal number to about four figures, anything else as it is.
+
+    Only the printing is rounded. ``.headline`` and ``.summary()`` keep every digit.
+    """
+    if isinstance(value, bool) or not isinstance(value, (float, np.floating)) or not math.isfinite(value) or value == int(value):
+        return str(int(value)) if isinstance(value, (float, np.floating)) and math.isfinite(value) else str(value)
+    places = min(max(3 - math.floor(math.log10(abs(value))), 1), 6)
+    return f"{value:.{places}f}".rstrip("0").rstrip(".")
 
 
 @dataclass(frozen=True)
@@ -205,7 +218,7 @@ class Result:
 
     def __repr__(self) -> str:
         lines = [f"<hospitools result: {self.tool}>"]
-        lines += [f"  {name}: {value}" for name, value in self.headline.items()]
+        lines += [f"  {name}: {_shown(value)}" for name, value in self.headline.items()]
         failed = [c.name for c in self.checks if not c.passed]
         lines.append(f"  checks: {len(self.checks) - len(failed)} of {len(self.checks)} passed")
         lines += [f"  FAILED: {name}" for name in failed]

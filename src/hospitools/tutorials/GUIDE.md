@@ -89,7 +89,9 @@ is a second table of outside numbers with their future values (see below).
 `changes` are dates on which the level stepped for good: a list has each
 step's size worked out from the history; a dictionary of date to size states
 one the history cannot show. `group` forecasts each value of a column as well
-as the whole.
+as the whole. `total="whole"` then makes the groups add up to the whole in
+every step; `total=` a number scales the forecast to a total you have agreed
+for the period, and checks that figure against what the history supports.
 
 **Gives.** The forecast with a range at each step, and a range for the total
 over the period; which method was chosen and how each did in a backtest on
@@ -166,8 +168,11 @@ from the first so many points. `changes` are dates you know the process
 changed on. `better="lower"` or `"higher"` labels signals as improvement or
 concern. `run` (7) is how many points in a row make a shift or a trend.
 `denominator` names a column to divide by, for a rate, and `per` scales it
-(1000 for "per 1,000 bed days"). `chart="changes"` charts the movement since
-the point before, for a number that drifts.
+(1000 for "per 1,000 bed days"). Each point then has its own limits, wider
+where its denominator is smaller (a p-chart for a share, a u-chart for a
+rate, with Laney's correction for counts that vary more than chance).
+`chart="changes"` charts the movement since the point before, for a number
+that drifts.
 
 **Gives.** Each point with its average and limits, and which of four signals
 it shows.
@@ -179,9 +184,7 @@ it shows.
   each week starts where the last ended, the limits come out too narrow, and
   signals appear that mean nothing. A check catches this; chart its changes;
 - daily points carry a weekly pattern. Use weeks. Checked;
-- counts are very small (under about five a point). Use a longer step. Checked;
-- a rate's denominator varies a lot from point to point. The limits are the
-  same for every point, so small denominators are marked too readily. Checked.
+- counts are very small (under about five a point). Use a longer step. Checked.
 
 ## event_times
 
@@ -200,7 +203,9 @@ share still waiting at those times. `period_end` is when the extract was
 taken.
 
 **Gives.** Median and quartiles with ranges; the share taking longer than
-each time asked for; the whole curve.
+each time asked for; the whole curve; and how many people each part of the
+curve rests on (still followed, finished, or lost sight of because the
+extract was taken while they were waiting).
 
 **Will not work when**
 - the unfinished rows were left out of the extract: the answer is then too
@@ -209,7 +214,8 @@ each time asked for; the whole curve.
   removed from a list, transferred, died. They need handling before or apart;
 - fewer than half have finished: no median is given, and the result says why;
 - you ask about a time longer than anyone was followed for: no figure is
-  given, and a check says so;
+  given, and a check says so. A time that only a handful were followed to
+  gets a figure and a failed check;
 - things sped up or slowed down during the period: you get the blend.
 
 ## compare
@@ -251,7 +257,73 @@ servers that meet the target.
 **Will not work when**
 - the arrival rate moves through the day, as it does in any emergency
   department: the busy hours are worse than this says. Use the busy hours'
-  rate, or wait for the simulator;
+  rate, or the `ed` simulator;
 - arrivals are booked, not random;
 - the two inputs are in different units. An absurd answer is refused, a
   merely wrong one is not.
+
+## ed
+
+**Question.** What does time in the emergency department look like under this
+demand and this staffing, and what would a change to either do?
+
+**Table.** One row per attendance.
+
+| Column | Needed | Holds |
+|---|---|---|
+| start | yes | when the patient arrived |
+| end | yes | when they left the department; empty if still there |
+| group | no | a stream that takes a different amount of clinician time: majors and minors, or acuity |
+| seen | no, but use it if you have it | when the patient was first seen by a clinician; empty if they left unseen |
+
+**Other inputs, which are not in the table.** `staff` is the clinicians on
+duty: a number, 24 numbers for the hours of the day, 168 for the hours of the
+week, or a table. `minutes` is how long a clinician spends on one patient on
+average, with all their contacts added up: one number, or one per group.
+With `seen` you need one of the two: the rota, or failing that rough minutes.
+Without `seen` you need both. `target` is the hours patients should leave
+within (4). `scenarios` add or remove staff, at every hour or hour by hour;
+multiply capacity (`Scenario(capacity=1.1)`), for when you know the capacity
+and not the headcount; and multiply arrivals. `weeks` is how long to simulate; `refits` how many
+reshuffled copies of the data the ranges come from.
+
+**Gives.** The share leaving within the target, the median and 95th
+percentile time in the department, the mean wait for a clinician, how much of
+the clinicians' time is in use and how many are in the department through the
+day. Each scenario beside the baseline on the same simulated patients, with
+ranges. The simulated times beside the ones in your table, and every scenario
+again with a fifth more and a fifth fewer minutes.
+
+**How it works.** Patients arrive as they did in your table, hour by hour
+through the week. Each waits in order of arrival for a clinician, is with the
+clinician, and then spends whatever time is left in your table's figures on
+things that need no clinician. So the baseline matches your department, and
+a scenario changes only the queue for a clinician.
+
+**With `seen`, capacity is learned.** While patients are waiting, every
+clinician is busy, so the rate at which patients are picked up then is the
+department's capacity in patients an hour. With a rota, that gives one
+number: how many patients an hour one clinician sees, and so the minutes
+each patient takes. One more clinician adds one more share of it. Without a
+rota, capacity is used hour by hour as measured, and the minutes you give
+only set how many clinicians it is shared among. Either way the level is
+settled last so that the simulated wait to be seen equals the recorded one,
+and `.details["capacity"]` shows what was learned. A new clinician is taken
+to work at the same rate as those already there, which the data cannot test.
+
+**Will not work when**
+- you have no first-seen time and do not know the rota and the minutes.
+  Neither can be worked out from arrival and departure times alone, and what
+  a scenario does depends on both;
+- the waits the model produces are not the waits in your table. A check
+  says so, and the scenarios should then not be relied on;
+- the rota you give is not the one worked. With `seen`, a check compares it
+  with the capacity measured hour by hour;
+- the wait in your department is for something other than a clinician: a
+  cubicle, a scan, or a bed for those being admitted. More clinicians do not
+  shorten those in this model, and they may be most of your problem;
+- the sickest are seen first and you want the wait for each stream: everyone
+  here is seen in order of arrival;
+- you want next winter. It simulates the department as it was over the days
+  in the table, with no growth or season added;
+- you have under two weeks of attendances (refused) or under four (no ranges).

@@ -482,6 +482,131 @@ staffing, it is not: read the result's assumptions before using it to ask
 """)
 
 
+# ---- 4. the emergency department ----------------------------------------------------------------
+
+start("04_emergency_department.ipynb")
+md("""
+# What would one more clinician do?
+
+`ed` simulates an emergency department patient by patient: they arrive, wait
+for a clinician, are seen, and then spend more time in the department. It
+answers what a change in staffing or in demand would do to time in the
+department.
+
+The example department is made up, and its waits come from a real queue, so
+the true effect of a change is known.
+""")
+code("""
+%matplotlib inline
+import pandas as pd
+import hospitools as ht
+
+department = ht.synthetic.make_ed(seed=1, days=84, scale=0.5)
+attendances = department.attendances
+attendances.head()
+""")
+md("""
+## Capacity is learned from when patients were first seen
+
+While patients are waiting, every clinician is busy. So the rate at which
+patients are picked up then is what the department can manage: its capacity,
+in patients an hour. That needs the time each patient was first seen, which
+most departments record.
+
+With the rota as well, capacity becomes one number: how many patients an hour
+one clinician sees. That is what tells you what one more would add.
+""")
+code("""
+print("on duty, by hour from midnight:", department.staff)
+
+result = ht.ed(
+    attendances, start="arrived", end="departed", seen="seen", group="stream",
+    staff=department.staff,
+    scenarios=[
+        ht.Scenario("one more clinician", staff=1),
+        ht.Scenario("one more, 4pm to midnight", staff=[0] * 16 + [1] * 8),
+        ht.Scenario("5 to 10% more arrivals", admissions=(1.05, 1.10)),
+    ],
+)
+result
+""")
+md("""
+The department was made with clinicians taking about 36 minutes a patient.
+Nobody told the tool that: compare `clinician minutes for each patient, from
+the rota` above.
+""")
+code("""
+result.details["capacity"][["hour", "patients an hour when busy", "hours of queue it rests on",
+                            "clinicians", "patients an hour", "clinician minutes for each patient"]].round(1)
+""")
+md("""
+## Check it before believing it
+
+The simulated wait to be seen should match the recorded one, hour by hour;
+the rota should fit the capacity measured; and the simulated department
+should be the one in the table.
+""")
+code("result.diagnostics()")
+code("result.details['fit'].round(2)")
+md("""
+## What each change does
+
+Every scenario is run on the same simulated patients as the baseline, so the
+difference is the scenario's doing and not chance. The ranges come from
+repeating everything on reshuffled copies of the table.
+""")
+code("""
+columns = ["scenario", "share leaving within 4 hours", "change in share leaving within 4 hours",
+           "change in share leaving within 4 hours low", "change in share leaving within 4 hours high",
+           "mean wait (minutes)", "change in mean wait (minutes)"]
+result.details["compared"][columns].round(3)
+""")
+code("result.plot();")
+md("""
+## If you have no rota
+
+Give rough clinician minutes per patient instead. Capacity is then used hour
+by hour as measured, and the minutes only set how many clinicians it is
+shared among. Or ask about capacity directly: `Scenario(capacity=1.1)` is a
+tenth more patients seen an hour, whoever provides it.
+""")
+code("""
+no_rota = ht.ed(
+    attendances, seen="seen", minutes=35, refits=0,
+    scenarios=[ht.Scenario("one more clinician", staff=1), ht.Scenario("a tenth more capacity", capacity=1.1)],
+)
+no_rota.details["compared"][["scenario", "mean wait (minutes)", "change in mean wait (minutes)"]].round(1)
+""")
+code("no_rota.details['if the headcount were different'].round(3)")
+md("""
+## If you have no first-seen time
+
+Then both the rota and the minutes are needed, and the answer leans on the
+minutes: `.details["if the minutes were different"]` shows how far.
+""")
+code("""
+without = ht.ed(
+    attendances, group="stream", staff=department.staff, minutes=department.minutes, refits=0,
+    scenarios=[ht.Scenario("one more clinician", staff=1)],
+)
+without.details["if the minutes were different"].round(3)
+""")
+md("""
+## What it does not do
+
+Read `result.assumptions`. The ones that matter most: patients are seen in
+order of arrival; everything after first being seen stays the same in every
+scenario, so a wait for a scan or a bed is not shortened by more clinicians;
+a new clinician is taken to work at the same rate as those already there;
+and the department is simulated as it was over the days in the table, with
+no growth and no winter added.
+""")
+code("""
+for line in result.assumptions:
+    print("-", line)
+""")
+
+
 # ---- write ------------------------------------------------------------------------------------
 
 if __name__ == "__main__":
