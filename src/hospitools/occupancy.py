@@ -82,6 +82,8 @@ def occupancy(
     Result
         ``.to_frame()`` has one row per time (and group) with the number
         occupied, and with ``capacity``, the beds given and the percentage.
+        ``.details`` has the usual shape of a week: the mean count on each
+        weekday, and with an hourly ``freq`` at each hour of each weekday.
 
     Examples
     --------
@@ -265,4 +267,18 @@ def occupancy(
         "occupancy", table, {"start": start, "end": end, "group": group}, freq=str(freq), period_start=period_start,
         capacity=_describe(capacity), full_at=full_at,
     )
-    return Result("occupancy", headline, out, assumptions, checks, settings=settings, _plotter=_plot)
+    # the usual shape of a week: the mean count on each weekday, and at each hour of it when counting by the hour
+    days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    weekday = pd.Categorical.from_codes(settled.index.day_of_week, days)
+    hourly = pd.Timedelta(to_step(freq)) < pd.Timedelta(days=1)
+    if hourly and settled.index.hour.nunique() > 1:
+        pattern = settled.groupby([settled.index.hour, weekday], observed=False).mean().unstack().round(1)
+        pattern.index.name = "hour"
+        pattern = pattern.reset_index()
+    else:
+        pattern = settled.groupby(weekday, observed=False).agg(["mean", "max", "count"]).round(1)
+        pattern.columns = ["mean occupied", "peak occupied", "counts"]
+        pattern = pattern.rename_axis("weekday").reset_index()
+    weeks = len(settled) * pd.Timedelta(to_step(freq)) / pd.Timedelta(days=7)
+    details = {"by weekday and hour" if "hour" in pattern.columns else "by weekday": pattern} if weeks >= 2 else {}
+    return Result("occupancy", headline, out, assumptions, checks, details=details, settings=settings, _plotter=_plot)

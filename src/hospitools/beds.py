@@ -28,7 +28,7 @@ import pandas as pd
 from hospitools.charts import Chart, Layer
 from hospitools._core import flag_column, read_intervals, record_settings
 from hospitools.columns import MISSING_GROUP, ColumnError, copied_rows_check, whole_number
-from hospitools.scenarios import BASELINE, Scenario, check_scenarios, describe
+from hospitools.scenarios import BASELINE, Scenario, _ends, check_scenarios, describe
 from hospitools.results import Check, Result
 
 _WARMUP = 365  # nights simulated before the period, so that long-stay patients are in place
@@ -523,11 +523,47 @@ def _direction(scenario: Scenario) -> str | None:
     either way. This is what lets a result be checked against something known for certain.
     """
     parts = scenario.parts
-    takes_away = any(p.admissions < 1 or p.stay < 1 or p.divert or p.long_stay is not None for p in parts)
-    adds = any(p.admissions > 1 or p.stay > 1 for p in parts)
+    lowest = [min(_ends(p.admissions)[0], _ends(p.stay)[0]) for p in parts]
+    highest = [max(_ends(p.admissions)[1], _ends(p.stay)[1]) for p in parts]
+    takes_away = any(low < 1 or p.divert or p.long_stay is not None for low, p in zip(lowest, parts))
+    adds = any(high > 1 for high in highest)
     if takes_away and adds:
         return None
     return "costs beds" if adds else "frees beds"
+
+
+def _daytime_rise(data, begin, finish, groups):
+    """How far each day's busiest hour rose above that day's midnight count, in the data, by weekday.
+
+    Returns the rises for each group and for the whole, as seven lists
+    (Monday first), and what the times of day look like. Counted on the hour
+    from the stays themselves, so a patient admitted and discharged within a
+    day is in the peak although no midnight count ever sees them.
+    """
+    starts, ends = data["start"], data["end"].where(data["finished"])
+    at_midnight = [float((s == s.dt.normalize()).mean()) for s in (starts, ends.dropna())]
+    if max(at_midnight) > 0.9:
+        raise ColumnError(
+            f"{max(at_midnight):.0%} of the " + ("admissions" if at_midnight[0] >= at_midnight[1] else "discharges")
+            + " are at exactly midnight: these are dates without times, so the daytime peak cannot be learned from them. "
+            "Use daytime=False, or give columns that hold the time of day"
+        )
+    clock = {
+        "busiest discharge hour": int(ends.dropna().dt.hour.mode().iloc[0]),
+        "share of discharges in it": float(ends.dropna().dt.hour.value_counts(normalize=True).iloc[0]),
+    }
+    hours = pd.date_range(begin, finish, freq="h", inclusive="left").to_numpy()
+    days = len(hours) // 24
+    weekday = np.asarray(pd.date_range(begin, periods=days, freq="D").day_of_week)
+    rises = {}
+    for name in [*groups, ALL]:
+        rows = np.ones(len(data), dtype=bool) if name == ALL else (data["group"] == name).to_numpy()
+        came = np.sort(starts[rows].to_numpy())
+        went = np.sort(ends[rows].dropna().to_numpy())
+        occupied = (np.searchsorted(came, hours, side="right") - np.searchsorted(went, hours, side="right")).reshape(days, 24)
+        rise = occupied.max(axis=1) - occupied[:, 0]
+        rises[name] = [rise[weekday == d] for d in range(7)]
+    return rises, clock
 
 
 def _beds_for(occupied: np.ndarray, share: float) -> int:
@@ -625,6 +661,7 @@ def beds(
     period_start: str | pd.Timestamp | None = None,
     period_end: str | pd.Timestamp | None = None,
     target_saving: int = 1,
+    daytime: bool = False,
 ) -> Result:
     """Work out how many beds are needed, by simulating admissions and lengths of stay.
 
@@ -671,9 +708,13 @@ def beds(
         the extract was taken: anyone not discharged by then is still in.
     target_saving
         A number of beds worth acting on. For each scenario the result says
-        in what share of the refits it saved at least this many, counted
-        two ways: as the refits came out, and after moving them so that they
-        centre on the main estimate, which is how the range is built.
+        in what share of the refits it saved at least this many.
+    daytime
+        Also give the beds needed at the busiest hour of the day. Beds are
+        simulated at midnight, when a hospital is emptiest; with ``daytime``
+        the tool learns from the admission and discharge times in the data
+        how far each day's peak rises above its midnight count, and adds
+        that. It needs real times of day, and refuses dates on their own.
 
     Examples
     --------
@@ -701,6 +742,8 @@ def beds(
     if len(cover) != 2 or not 0 < cover[0] < cover[1] < 1:
         raise ValueError("cover must be two shares between 0 and 1, the smaller first, such as (0.85, 0.95)")
     scenarios = check_scenarios(scenarios, "beds", _SUPPORTS)
+    asked = {s.name: s for s in scenarios}  # as given: a size may be a range
+    scenarios = [s.settled() for s in scenarios]  # the middle of each range, for the main estimate
     flags = sorted({column for s in scenarios for column in s.columns()})
 
     data, begin, finish, notes, columns_used = _prepare(table, start, end, group, split, flags, period_start, period_end)
@@ -732,6 +775,24 @@ def beds(
     if len(by_group) > 1:
         headline["core beds if groups cannot share"] = int(bed_table["core beds"].iloc[:-1].sum())
     details = {"beds": bed_table}
+    rises = None
+    if daytime:
+        rises, clock = _daytime_rise(data, begin, finish, list(by_group) if len(by_group) > 1 else [])
+        weekday = np.asarray(nights.day_of_week)
+        for row, (name, occupied) in enumerate(({**by_group, ALL: total} if len(by_group) > 1 else {ALL: total}).items()):
+            # each simulated day gets the rise of a real day of the same weekday, drawn with its own random numbers
+            rng = np.random.default_rng([seed, 41, zlib.crc32(repr(name).encode())])
+            pools = rises[name]
+            rise = np.stack([rng.choice(pools[d], size=runs) if len(pools[d]) else np.zeros(runs) for d in weekday], axis=1)
+            at_peak = occupied + rise
+            for label, share in zip(("core", "escalation"), cover):
+                bed_table.loc[row, f"{label} beds at the daytime peak"] = _beds_for(at_peak, share)
+            bed_table.loc[row, "mean rise from midnight to the peak"] = round(float(np.mean(np.concatenate(pools))), 1)
+        for label in ("core", "escalation"):
+            bed_table[f"{label} beds at the daytime peak"] = bed_table[f"{label} beds at the daytime peak"].astype(int)
+        peak = bed_table.iloc[-1]
+        headline["core beds at the daytime peak"] = int(peak["core beds at the daytime peak"])
+        headline["escalation beds at the daytime peak"] = int(peak["escalation beds at the daytime peak"])
 
     stream_rows = []
     for s in model.streams:
@@ -766,7 +827,7 @@ def beds(
         compared["core beds saved"] = compared["group"].map(base["core beds"]).to_numpy() - compared["core beds"]
         compared["escalation beds saved"] = compared["group"].map(base["escalation beds"]).to_numpy() - compared["escalation beds"]
         details["scenarios"] = compared
-        details["scenario definitions"] = describe(scenarios)
+        details["scenario definitions"] = describe(list(asked.values()))
 
     usable, one_sided, settled = 0, [], None
     apart: list[float] = []  # how far each saving lies outside its own range, in beds
@@ -780,7 +841,7 @@ def beds(
                 [rows[f"{f} saved"].to_numpy(dtype=float) for f in ("core beds", "escalation beds")]
                 + [base["mean occupied"].to_numpy() - rows["mean occupied"].to_numpy()]
             )
-            if (_direction(s) == "frees beds" and (gained < 0).any()) or (_direction(s) == "costs beds" and (gained > 0).any()):
+            if (_direction(asked[s.name]) == "frees beds" and (gained < 0).any()) or (_direction(asked[s.name]) == "costs beds" and (gained > 0).any()):
                 wrong_way.add(s.name)
     if refits:
         # Each refit is compared with the original data simulated in exactly the same way: the same random
@@ -795,12 +856,12 @@ def beds(
             simulated = _simulate(fitted, scenario, horizon, refit_runs, seed + 1000, warm_here, level, unchanged=seen)
             return _bed_table(simulated, cover)[0].set_index("group")[figures]
 
-        def refit_all(fitted, level=None):
+        def refit_all(fitted, level, sized):
             # the bed numbers for this model, and the beds each scenario saves on it: the same model and the same
             # random numbers, with and without the scenario
             seen: dict = {}
             without = refit_beds(fitted, level, BASELINE, seen)
-            return without, {s.name: without - refit_beds(fitted, level, s, seen) for s in scenarios}
+            return without, {s.name: without - refit_beds(fitted, level, s, seen) for s in sized}
 
         like_for_like = refit_beds(model, None, BASELINE, {})
         moved, savings_as_found = [], {s.name: [] for s in scenarios}
@@ -817,7 +878,8 @@ def beds(
                 lags = np.arange(1, (finish - begin).days)
                 spread = sd * np.sqrt((1 + 2 * np.sum((1 - lags / len(lags)) * persistence**lags)) / (len(lags) + 1))
                 level[kind] = float(np.exp(rng.normal(0, spread) - spread**2 / 2)) if sd > 0 else 1.0
-            without, saved_here = refit_all(copy, level)
+            # a scenario whose size was given as a range has its size drawn afresh for this refit
+            without, saved_here = refit_all(copy, level, [s.settled([seed, 37, b]) for s in asked.values()])
             moved.append(without - like_for_like)
             for name, saved in saved_here.items():
                 savings_as_found[name].append(saved)
@@ -860,7 +922,7 @@ def beds(
                 # tried and is wrong here: the two estimates it compares differ by whole beds through chance
                 # alone, and the shift can report a saving that no refit, and no hospital, could show.
                 compared = details["scenarios"]
-                must = {s.name: _direction(s) for s in scenarios}
+                must = {name: _direction(s) for name, s in asked.items()}
                 for figure in figures:
                     saved = figure + " saved"
                     low, high, counted = [], [], []
@@ -884,7 +946,8 @@ def beds(
         f"and simulated for the {horizon} nights from {finish:%Y-%m-%d}, {runs} times.",
         "Beds are counted at midnight, and each row's time is that midnight: a patient admitted on Monday and "
         "discharged on Tuesday is counted at 00:00 on Tuesday. A patient admitted and discharged on the same day "
-        "never appears, and daytime peaks will be higher than these numbers.",
+        "never appears, and daytime peaks will be higher than these numbers"
+        + (" (see the beds at the daytime peak)." if daytime else ": pass daytime=True for the beds needed at the busiest hour."),
         "The future is assumed to look like the data: the same admission rates, weekly pattern and mix of stays. "
         "Add a Scenario for growth or shorter stays.",
         "Lengths of stay are resampled from the data, not fitted to a curve, so long stays count in full. "
@@ -892,6 +955,17 @@ def beds(
         "Beds are assumed always available: nobody is turned away or waits for one, so this is demand for beds, "
         "not what a full hospital would record.",
     ]
+    if daytime:
+        assumptions += [
+            "The beds at the daytime peak are the simulated midnight count plus the rise to that day's busiest hour. The "
+            "rise is taken from the data: for every day in the period, the highest count on the hour less the count at "
+            "the midnight that began the day, using the admission and discharge times as recorded. Each simulated day is "
+            "given the rise of a real day of the same weekday. Patients in and out within a day are in it.",
+            "The rise is only as good as the times. A discharge time entered when the paperwork was done, hours after the "
+            "bed emptied, makes the peak look higher than it was. The rise is also taken to be the same whatever a "
+            "scenario does and however full the hospital is, so scenario savings are counted at midnight only, and the "
+            "daytime figures have no range from refitting.",
+        ]
     if start_from == "steady":
         assumptions.append(
             f"The simulation runs for {warm} nights first, so the hospital starts full, long stays included"
@@ -951,9 +1025,17 @@ def beds(
                 "the gap between two separate ranges, which would be far wider. The range is the middle 95% of what "
                 "the scenario saved in each refit, exactly as the refits came out, and the share of refits saving at "
                 f"least {target_saving} bed{'s' if target_saving != 1 else ''} is a plain count of them. The refits use "
-                "fewer runs than the main estimate, so a saving can sit a bed outside its own range by chance. All "
-                "of it takes as given that the scenario does exactly what it says: whether stays really can be made "
-                "10% shorter is not something the data can answer."
+                "fewer runs than the main estimate, so a saving can sit a bed outside its own range by chance. "
+                + (
+                    "Where a scenario's size was given as a range, the main estimate uses the middle of it and each refit "
+                    "draws its own value, every value in the range equally likely: the saving's range then includes not "
+                    "knowing how big the change will be, as far as the range you gave is right. A size given as one "
+                    "number is taken as exactly that."
+                    if any(s.uncertain for s in asked.values())
+                    else "All of it takes as given that the scenario does exactly what it says: whether stays really can "
+                    "be made 10% shorter is not something the data can answer. Give the size as a range, such as "
+                    "stay=(0.85, 0.95), to include not knowing it."
+                )
             )
         if start_from == "current":
             assumptions.append(
@@ -986,6 +1068,20 @@ def beds(
             + (f"; fewer than {_MIN_STAYS} in: {', '.join(thin)}. Combine small groups" if thin else ""),
         )
     ]
+    if daytime:
+        checks.append(
+            Check(
+                "discharge times are spread through the day",
+                clock["share of discharges in it"] <= 0.4,
+                f"the busiest hour for discharges is {clock['busiest discharge hour']:02d}:00, with {clock['share of discharges in it']:.0%} of them"
+                + (
+                    ""
+                    if clock["share of discharges in it"] <= 0.4
+                    else ". So many in one hour suggests times entered in batches and not when beds emptied: the daytime "
+                    "peak built on them is not to be trusted"
+                ),
+            )
+        )
     if "ranges" in details:
         checks.append(
             Check(
@@ -998,7 +1094,7 @@ def beds(
                 "treat both the number and the range with care, and try more runs and more refits",
             )
         )
-    if any(_direction(s) for s in scenarios):
+    if any(_direction(s) for s in asked.values()):
         checks.append(
             Check(
                 "every saving goes the way it must",
@@ -1121,7 +1217,8 @@ def beds(
     settings = record_settings(
         "beds", table, {"start": start, "end": end, "group": group, "split": split},
         horizon=horizon, start_from=start_from, cover=cover, scenarios=[s.name for s in scenarios],
-        refits=refits, refits_usable=usable, target_saving=target_saving, runs=runs, runs_in_each_refit=max(runs // 6, 30) if refits else None,
+        **{f"scenario size drawn from a range: {name}": True for name, s in asked.items() if s.uncertain},
+        refits=refits, refits_usable=usable, target_saving=target_saving, daytime=daytime, runs=runs, runs_in_each_refit=max(runs // 6, 30) if refits else None,
         seed=seed, period_start=begin, period_end=finish, nights_simulated_first=warm,
     )
     return Result("beds", headline, out, assumptions, checks, details=details, settings=settings, _plotter=_plot)

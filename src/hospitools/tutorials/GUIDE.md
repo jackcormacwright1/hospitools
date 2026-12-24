@@ -52,7 +52,8 @@ checks before the answer.
 a number per group, or a table of beds opening and closing by date. `full_at`
 is the share that counts as full (0.92).
 
-**Gives.** Beds occupied at each time; the mean, peak and 95th percentile; with
+**Gives.** Beds occupied at each time; the mean, peak and 95th percentile; the
+usual shape of a week, by weekday and (with hourly counts) by hour; with
 `capacity`, the percentage occupied, the share of time above `full_at` and the
 longest run above it.
 
@@ -82,9 +83,14 @@ step combine: count them, add the number up, average it, or take the latest.
 `under_cost=3` if falling short costs three times as much as overshooting:
 you then get a figure to plan to as well as the central forecast. `drivers`
 is a second table of outside numbers with their future values (see below).
+`changes` are dates on which the level stepped for good: a list has each
+step's size worked out from the history; a dictionary of date to size states
+one the history cannot show. `group` forecasts each value of a column as well
+as the whole.
 
-**Gives.** The forecast with a range at each step; which method was chosen
-and how each did in a backtest on your own history; holiday effects.
+**Gives.** The forecast with a range at each step, and a range for the total
+over the period; which method was chosen and how each did in a backtest on
+your own history; holiday effects; with `group`, one forecast per group.
 
 **Needs at least** 28 days, 8 weeks, or 4 weeks of hours. With less than about
 twice that, no backtest can be run and the result says the method is untested.
@@ -99,8 +105,8 @@ demand, such as staffing.
 **Will not work when**
 - the series has long gaps, or the last day of the extract is incomplete. Both
   are checked;
-- something is about to change that the history has never seen: a new
-  service, a closure, a change in how things are counted;
+- something is about to change that the history has never seen, and you
+  cannot put a size on it. If you can, state it in `changes`;
 - you want what an intervention would cause. It forecasts what usually
   follows, nothing more.
 
@@ -123,22 +129,28 @@ nights the core and the escalation beds should be enough for.
 `start_from="steady"` plans a year; `"current"` starts from the patients in
 hospital today, for the next few weeks. `scenarios` are `ht.Scenario` objects:
 more or fewer admissions, shorter stays, long stays capped, flagged patients
-diverted, for all groups or some, between dates. `refits` (20) gives each
+diverted, for all groups or some, between dates. A scenario's size can be a
+range, such as stays between 5% and 15% shorter. `refits` (20) gives each
 answer a range. `period_start` and `period_end` should both be given.
+`daytime=True` adds the beds needed at the busiest hour of the day, learned
+from the admission and discharge times.
 
 **Gives.** Core and escalation beds with ranges; the same by group; what each
-scenario saves, with a range; the simulated occupancy night by night.
+scenario saves, with a range; the simulated occupancy night by night; with
+`daytime`, core and escalation beds at the daytime peak.
 
 **Will not work when**
-- you need beds by time of day. Beds are counted at midnight, when a hospital
-  is emptiest; daytime peaks are higher, and same-day patients never appear;
+- you need beds hour by hour. Beds are simulated at midnight, when a hospital
+  is emptiest. `daytime` adds the rise to the day's peak as seen in the data,
+  which needs real times: dates alone are refused, and discharge times entered
+  in batches fail a check;
 - the hospital was full and turning patients away in the period. The model
   learns from admissions that happened, so demand that never got in is not
   there;
 - a group has few stays (under 30): its figures are rough, and a check says so;
 - there is under a year of data: no seasonal pattern can be learned;
 - the question is whether a scenario can be achieved. A saving assumes stays
-  really do get 10% shorter.
+  really do get 10% shorter, unless you give the size as a range.
 
 ## spc
 
@@ -150,6 +162,9 @@ scenario saves, with a range; the simulated occupancy night by night.
 from the first so many points. `changes` are dates you know the process
 changed on. `better="lower"` or `"higher"` labels signals as improvement or
 concern. `run` (7) is how many points in a row make a shift or a trend.
+`denominator` names a column to divide by, for a rate, and `per` scales it
+(1000 for "per 1,000 bed days"). `chart="changes"` charts the movement since
+the point before, for a number that drifts.
 
 **Gives.** Each point with its average and limits, and which of four signals
 it shows.
@@ -159,10 +174,11 @@ it shows.
 **Will not work when**
 - the number drifts by nature, as a waiting list size or a bed count does:
   each week starts where the last ended, the limits come out too narrow, and
-  signals appear that mean nothing. A check catches this;
+  signals appear that mean nothing. A check catches this; chart its changes;
 - daily points carry a weekly pattern. Use weeks. Checked;
 - counts are very small (under about five a point). Use a longer step. Checked;
-- the number is a percentage with a changing denominator. Not supported yet.
+- a rate's denominator varies a lot from point to point. The limits are the
+  same for every point, so small denominators are marked too readily. Checked.
 
 ## event_times
 

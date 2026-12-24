@@ -31,6 +31,12 @@ class Scenario:
         Multiplies the average stay: 0.9 is stays 10% shorter. A stay cannot
         fall below one night, so longer stays shorten a little more to make
         the average come out right.
+
+        Either of these can be a range when the size is not known:
+        ``stay=(0.85, 0.95)`` is "between 5% and 15% shorter". The main
+        estimate uses the middle, and each refit draws its own value from the
+        range, so the range reported for the saving includes not knowing how
+        big the change will be.
     divert
         Patients who would no longer be admitted: ``{"sdec_eligible": 0.5}``
         removes half the admissions where the column ``sdec_eligible`` is yes.
@@ -71,9 +77,13 @@ class Scenario:
             raise ValueError("'baseline' is the name of the unchanged case every scenario is compared with: choose another")
         for label in ("admissions", "stay"):
             value = getattr(self, label)
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
-                raise ValueError(f"{label} must be a number, got {value!r}")
-        if self.admissions < 0 or self.stay <= 0:
+            ends = tuple(value) if isinstance(value, (tuple, list)) else (value, value)
+            if len(ends) != 2 or any(isinstance(v, bool) or not isinstance(v, (int, float)) or v != v for v in ends):
+                raise ValueError(f"{label} must be a number, or a lowest and a highest such as (0.85, 0.95); got {value!r}")
+            if ends[0] > ends[1]:
+                raise ValueError(f"the range for {label} must have the lower number first, got {value!r}")
+            object.__setattr__(self, label, float(ends[0]) if ends[0] == ends[1] else (float(ends[0]), float(ends[1])))
+        if _ends(self.admissions)[0] < 0 or _ends(self.stay)[0] <= 0:
             raise ValueError("admissions cannot be negative and stay must be positive")
         if not isinstance(self.divert, Mapping):
             raise ValueError("divert must be a dictionary of column name to share, such as {'sdec_eligible': 0.5}")
@@ -125,6 +135,33 @@ class Scenario:
         flat = tuple(sorted(flat, key=lambda part: part.key()))  # so neither the order given nor the names can matter
         return cls(name, _parts=flat)
 
+    @property
+    def uncertain(self) -> bool:
+        """Whether the size of any change was given as a range."""
+        return any(isinstance(getattr(part, label), tuple) for part in self.parts for label in ("admissions", "stay"))
+
+    def settled(self, seed=None) -> Scenario:
+        """This scenario with every size a single number.
+
+        With no ``seed``, the middle of each range. With one (a list of whole
+        numbers), a draw from each range, every value in it equally likely.
+        The draw depends on what a change does and not on what it is called.
+        """
+        if not self.uncertain:
+            return self
+
+        def fixed(part: Scenario) -> Scenario:
+            rng = None if seed is None else np.random.default_rng([*seed, part.key()])
+            sizes = {}
+            for label in ("admissions", "stay"):
+                low, high = _ends(getattr(part, label))
+                sizes[label] = low if low == high else (low + high) / 2 if rng is None else float(rng.uniform(low, high))
+            return Scenario(part.name, divert=part.divert, long_stay=part.long_stay, groups=part.groups, starts=part.starts, ends=part.ends, **sizes)
+
+        if not self._parts:
+            return fixed(self)
+        return Scenario(self.name, _parts=tuple(sorted((fixed(part) for part in self._parts), key=lambda part: part.key())))
+
     def key(self) -> int:
         """A number that identifies what a single change does, whatever it is called.
 
@@ -159,6 +196,15 @@ class Scenario:
         return on
 
 
+def _ends(size) -> tuple[float, float]:
+    """The lowest and highest a size can be: the same number twice unless a range was given."""
+    return size if isinstance(size, tuple) else (size, size)
+
+
+def _text(size) -> str | float:
+    return f"{size[0]:g} to {size[1]:g}" if isinstance(size, tuple) else size
+
+
 def _baseline() -> Scenario:
     scenario = Scenario("unchanged")
     object.__setattr__(scenario, "name", "baseline")  # the one scenario allowed this name
@@ -180,8 +226,8 @@ def describe(scenarios) -> pd.DataFrame:
                     {
                         "scenario": scenario.name,
                         "change": part.name,
-                        "admissions multiplied by": part.admissions,
-                        "stays multiplied by": part.stay,
+                        "admissions multiplied by": _text(part.admissions),
+                        "stays multiplied by": _text(part.stay),
                         "not admitted if yes in": column,
                         "share not admitted": divert_share,
                         "long stays of at least (nights)": threshold,

@@ -15,7 +15,7 @@ def weekly(values, start="2025-01-06"):
 def chart(values, **kwargs):
     table = weekly(values)
     end = table["week"].iloc[-1] + pd.Timedelta(days=7)
-    return ht.spc(table, when="week", value="value", how="mean", period_end=end, **({"freq": "W"} | kwargs))
+    return ht.spc(table, when="week", value="value", period_end=end, **({"freq": "W", "how": "mean"} | kwargs))
 
 
 def test_the_limits_are_the_standard_ones():
@@ -134,3 +134,51 @@ def test_it_draws_and_records_how_it_was_made(tmp_path):
     assert result.settings["tool"] == "spc" and result.settings["run"] == 7 and result.settings["name"] == "falls a week"
     pytest.importorskip("plotly")
     result.plot(backend="plotly")
+
+
+# ---- rates, and numbers that drift ------------------------------------------------------------
+
+
+def test_a_rate_is_the_sum_over_the_sum_of_the_denominator():
+    rng = np.random.default_rng(6)
+    table = weekly(rng.poisson(30, 40).astype(float)).rename(columns={"value": "falls"})
+    table["bed_days"] = rng.normal(5000, 150, 40)
+    twice = pd.concat([table.assign(falls=table["falls"] / 2, bed_days=table["bed_days"] / 2)] * 2)  # two wards a week
+    end = table["week"].iloc[-1] + pd.Timedelta(days=7)
+    result = ht.spc(twice, when="week", value="falls", denominator="bed_days", per=1000, period_end=end)
+    points = result.to_frame()
+    assert points["value"].to_numpy() == pytest.approx(1000 * table["falls"].to_numpy() / table["bed_days"].to_numpy())
+    assert {c.name: c.passed for c in result.checks}["the denominators are of similar size"] is True
+    assert "counts are large enough for this kind of chart" not in {c.name for c in result.checks}
+    assert result.settings["denominator"] == "bed_days" and any("times 1000" in line for line in result.assumptions)
+
+
+def test_denominators_of_very_different_size_fail_a_check_and_zero_is_refused():
+    rng = np.random.default_rng(7)
+    table = weekly(rng.poisson(30, 40).astype(float)).assign(n=np.where(np.arange(40) % 2, 400.0, 4000.0))
+    end = table["week"].iloc[-1] + pd.Timedelta(days=7)
+    check = {c.name: c for c in ht.spc(table, "week", "value", denominator="n", period_end=end).checks}["the denominators are of similar size"]
+    assert check.passed is False and "marked too readily" in check.detail
+    with pytest.raises(ht.ColumnError, match="nothing to divide by"):
+        ht.spc(table.assign(n=np.where(np.arange(40) == 5, 0.0, 100.0)), "week", "value", denominator="n", period_end=end)
+    with pytest.raises(ValueError, match="cannot be used with denominator"):
+        ht.spc(table, "week", "value", how="mean", denominator="n", period_end=end)
+    with pytest.raises(ValueError, match="per must be"):
+        ht.spc(table, "week", "value", denominator="n", per=0, period_end=end)
+
+
+def test_a_number_that_drifts_is_charted_by_its_changes():
+    rng = np.random.default_rng(3)
+    steps_taken = rng.normal(20, 40, 60)
+    steps_taken[45] = 400  # one week the list jumped
+    size = 5000 + np.cumsum(steps_taken)
+    as_level = chart(size, how="last")
+    as_changes = chart(size, how="last", chart="changes")
+    assert {c.name: c.passed for c in as_level.checks}["each point is free to differ from the last"] is False
+    assert {c.name: c.passed for c in as_changes.checks}["each point is free to differ from the last"] is True
+    points = as_changes.to_frame()
+    assert len(points) == 59 and points["value"].to_numpy() == pytest.approx(np.diff(size))
+    assert points.loc[points["outside the limits"], "value"].tolist() == pytest.approx([400])
+    assert any("change since the week before" in line for line in as_changes.assumptions)
+    with pytest.raises(ValueError, match="chart must be"):
+        chart(size, chart="differences")

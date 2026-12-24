@@ -22,7 +22,7 @@ import pandas as pd
 from hospitools.calendars import holiday_groups
 from hospitools.charts import Chart, Layer
 from hospitools._core import monday_of, read_intervals, record_settings, steps, whole_weeks
-from hospitools.columns import ColumnError, copied_rows_check, finite_numbers, resolve_columns, whole_number
+from hospitools.columns import MISSING_GROUP, ColumnError, as_moment, copied_rows_check, finite_numbers, resolve_columns, whole_number
 from hospitools.results import Check, Result
 
 _SEASON = {"h": 168, "D": 7, "W": 1}  # how many steps before the weekly pattern repeats
@@ -403,13 +403,151 @@ def _driver_effects(y, dates, ctx):
 
 
 def _with_drivers(name, y, dates, future, ctx):
-    """Run one method on the history with the drivers' effects taken out, then put them back for the future values."""
+    """Run one method on the history with known changes and the drivers' effects taken out, then put them back."""
+    assumed = ctx.get("assumed")
+    if assumed is not None:
+        # a change whose size was stated: take it out of the history it covers, and add it to the future it covers
+        ctx = ctx | {"assumed": None}
+        return _with_drivers(name, y - assumed.reindex(dates).to_numpy(), dates, future, ctx) + assumed.reindex(future).to_numpy()
     if ctx.get("drivers") is None:
         return _METHODS[name](y, dates, future, ctx)
     effects, centre = _driver_effects(y, dates, ctx)
     cleaned = y - (ctx["drivers"].reindex(dates).to_numpy() - centre) @ effects
     ahead = _METHODS[name](cleaned, dates, future, ctx)
     return ahead + (ctx["drivers"].reindex(future).to_numpy() - centre) @ effects
+
+
+def _read_changes(changes, dates, future, freq):
+    """Known steps in the level: those to learn, as columns that are 0 before and 1 after; those stated, as one offset."""
+    everything = dates.append(future)
+    learned = pd.DataFrame(index=everything)
+    if changes is None:
+        return learned, None
+    if isinstance(changes, (str, pd.Timestamp)):
+        changes = [changes]
+    stated = pd.Series(0.0, index=everything)
+    room = 2 * _SEASON[freq]
+    for change in changes:
+        moment = as_moment(change, "changes")
+        position = int(np.searchsorted(everything, moment))
+        if isinstance(changes, Mapping):
+            size = changes[change]
+            if isinstance(size, bool) or not isinstance(size, (int, float)) or not np.isfinite(size):
+                raise ValueError(f"the size of the change on {moment:%Y-%m-%d} must be a number, got {size!r}")
+            if not 0 < position < len(everything):
+                raise ValueError(
+                    f"the change on {moment:%Y-%m-%d} is outside the history and the forecast ({everything[0]:%Y-%m-%d} to "
+                    f"{everything[-1]:%Y-%m-%d}), so it would change nothing"
+                )
+            stated.iloc[position:] += float(size)
+            continue
+        if position >= len(dates):
+            raise ValueError(
+                f"the change on {moment:%Y-%m-%d} is after the history ends ({dates[-1]:%Y-%m-%d}), so its size cannot be learned. "
+                "State it yourself: changes={" + f"'{moment:%Y-%m-%d}'" + ": size per " + _UNIT[freq] + "}"
+            )
+        if position < room or len(dates) - position < room:
+            raise ValueError(
+                f"the change on {moment:%Y-%m-%d} has fewer than {room} {_UNIT[freq]}s of history on one side of it: too few to "
+                "tell a step from an ordinary run of high or low values. State its size yourself, or leave it out"
+            )
+        learned[f"change on {moment:%Y-%m-%d}"] = (np.arange(len(everything)) >= position).astype(float)
+    return learned, (stated if isinstance(changes, Mapping) and len(changes) else None)
+
+
+def _t_quantile(p: float, df: int) -> float:
+    """A quantile of Student's t, to allow for a spread worked out from only a handful of values."""
+    from statistics import NormalDist
+
+    z = NormalDist().inv_cdf(p)
+    return (
+        z
+        + (z**3 + z) / (4 * df)
+        + (5 * z**5 + 16 * z**3 + 3 * z) / (96 * df**2)
+        + (3 * z**7 + 19 * z**5 + 17 * z**3 - 15 * z) / (384 * df**3)
+    )
+
+
+def _by_group(table, group, **arguments):
+    """Forecast the whole, then each group over the same span, and put them in one result."""
+    if not isinstance(table, pd.DataFrame) or group not in table.columns:
+        raise ColumnError(f"the table has no column called {group!r} to forecast by")
+    labels = table[group].astype(object).where(table[group].notna(), MISSING_GROUP).astype(str)
+    names = sorted(labels.unique())
+    if len(names) > 50:
+        raise ColumnError(f"{group!r} has {len(names)} different values: too many to forecast one by one. Use a broader grouping")
+    whole = forecast(table, **arguments)
+    step = _STEP[arguments["freq"]]
+    seen = whole.table.loc[whole.table["kind"] == "observed", "time"]
+    span = {"period_start": seen.iloc[0], "period_end": seen.iloc[-1] + step}  # every group over exactly the whole's span
+    unit, is_flow = _UNIT[arguments["freq"]], "forecast total" in whole.headline
+    parts, rows, failed, refused = [], [], [], []
+    for name_ in names:
+        row = {"group": name_, "rows": int((labels == name_).sum())}
+        try:
+            one = forecast(table[(labels == name_).to_numpy()], **(arguments | span))
+        except ColumnError as problem:
+            refused.append(name_)
+            rows.append(row | {"method": "not forecast", "why": str(problem)})
+            continue
+        part = one.table.copy()
+        part.insert(0, "group", name_)
+        parts.append(part)
+        row |= {"method": one.headline["method"], f"forecast mean per {unit}": one.headline[f"forecast mean per {unit}"]}
+        if is_flow:
+            row |= {"forecast total": one.headline["forecast total"], "forecast total range": one.headline.get("forecast total range", "")}
+        row |= {
+            "typical miss (mean absolute error)": one.headline.get("typical miss (mean absolute error)", np.nan),
+            "checks passed": f"{sum(c.passed for c in one.checks)} of {len(one.checks)}",
+            "failed checks": "; ".join(c.name for c in one.checks if not c.passed),
+        }
+        if not one.ok:
+            failed.append(name_)
+        rows.append(row)
+    everything = whole.table.copy()
+    everything.insert(0, "group", "all")
+    by_group = pd.DataFrame(rows)
+    headline = dict(whole.headline) | {"groups": len(names)}
+    checks = list(whole.checks)
+    assumptions = list(whole.assumptions) + [
+        f"Each of the {len(names)} values of {group!r} is forecast on its own, over the same span as the whole, by whichever "
+        "method did best for it. The whole is forecast directly too, and is not the groups added up: the two need not "
+        "agree, and for the whole the direct forecast is the one to use."
+    ]
+    if is_flow and not refused:
+        added = float(by_group["forecast total"].sum())
+        headline["sum of the groups' forecast totals"] = round(added, 1)
+        gap = abs(added - whole.headline["forecast total"]) / max(abs(whole.headline["forecast total"]), 1e-9)
+        checks.append(
+            Check(
+                "the groups add up to about the whole",
+                bool(gap <= 0.05),
+                f"the groups' forecasts add to {added:,.0f} against {whole.headline['forecast total']:,.0f} for the whole, {gap:.1%} apart"
+                + ("" if gap <= 0.05 else ". Some groups are being forecast badly: see which in .details['by group']"),
+            )
+        )
+    checks.append(
+        Check(
+            "every group could be forecast and passed its own checks",
+            not failed and not refused,
+            "all of them"
+            if not failed and not refused
+            else "; ".join(
+                text for text in (
+                    f"not forecast: {', '.join(refused)}" if refused else "",
+                    f"failed a check: {', '.join(failed)}" if failed else "",
+                ) if text
+            ) + ". See .details['by group']",
+        )
+    )
+    if MISSING_GROUP in names:
+        checks.append(Check("every row has a group", False, f"{int((labels == MISSING_GROUP).sum())} rows have no {group!r}. They are forecast under {MISSING_GROUP!r}"))
+    settings = dict(whole.settings) | {f"column used as group": group}
+    return Result(
+        "forecast", headline, pd.concat([*parts, everything], ignore_index=True), assumptions, checks,
+        details={"by group": by_group} | dict(whole.details), settings=settings,
+        _plotter=lambda result: _plot(Result("forecast", whole.headline, whole.table, [], [])),
+    )
 
 
 # ---- backtest, intervals and choosing --------------------------------------------------------
@@ -503,6 +641,8 @@ def forecast(
     period_end: str | pd.Timestamp | None = None,
     drivers: pd.DataFrame | None = None,
     drivers_when: str | None = None,
+    changes=None,
+    group: str | None = None,
 ) -> Result:
     """Forecast any series that can be laid out by hour, day or week.
 
@@ -565,6 +705,17 @@ def forecast(
     drivers_when
         Name of the date column in ``drivers``. Defaults to the same name as
         ``when``.
+    changes
+        Dates on which the level of the series stepped up or down for good: a
+        ward opened, a pathway changed, counting rules changed. A list of
+        dates in the history has the size of each step worked out from the
+        data, so the old level stops pulling the forecast towards it. A
+        dictionary states the size yourself, as an amount per day (or hour, or
+        week), for a change the history cannot show: ``{"2027-02-01": -12}``
+        is twelve fewer a day from February.
+    group
+        Name of a column to forecast each value of separately, as well as the
+        whole. Every group is forecast by the method that did best for it.
 
     Returns
     -------
@@ -601,6 +752,12 @@ def forecast(
     if how != "count" and not value:
         raise ValueError(f"how={how!r} needs a value column")
     names = _resolve_methods(methods)
+    if group is not None:
+        return _by_group(
+            table, group, when=when, value=value, how=how, freq=freq, horizon=horizon, level=level, methods=methods,
+            holidays=holidays, under_cost=under_cost, name=name, period_start=period_start, period_end=period_end,
+            drivers=drivers, drivers_when=drivers_when, changes=changes,
+        )
 
     series, info = _to_series(table, when, value if how != "count" else None, how, freq, period_start, period_end)
     unit = _UNIT[freq]
@@ -608,6 +765,9 @@ def forecast(
         raise ColumnError(f"need at least {_MIN_HISTORY[freq]} {unit}s of history, found {len(series)}")
 
     y = series.to_numpy()
+    if np.isnan(y).any():
+        # a measurement with no row at all inside the period: there is nothing to fill the gaps in from
+        raise ColumnError(f"no row with a value falls inside the period ({series.index[0]:%Y-%m-%d} to {series.index[-1]:%Y-%m-%d}), so there is nothing to forecast")
     dates = series.index
     future = pd.date_range(dates[-1] + _STEP[freq], periods=horizon, freq=_STEP[freq])
     never_negative = bool((y >= 0).all())
@@ -621,6 +781,11 @@ def forecast(
         ctx["drivers"] = _read_drivers(drivers, drivers_when, when, freq, dates, future)
     elif drivers_when is not None:
         raise ValueError("drivers_when names the date column of a drivers table, and no drivers table was given")
+    supplied_drivers = [] if ctx["drivers"] is None else list(ctx["drivers"].columns)
+    learned, stated = _read_changes(changes, dates, future, freq)
+    if len(learned.columns):
+        ctx["drivers"] = learned if ctx["drivers"] is None else pd.concat([ctx["drivers"], learned], axis=1)
+    ctx["assumed"] = stated
     if groups:
         ctx["prophet_holidays"] = pd.DataFrame(
             {"holiday": np.repeat(list(groups), [len(d) for d in groups.values()]),
@@ -690,6 +855,7 @@ def forecast(
     out = pd.concat([observed, ahead], ignore_index=True)
 
     typical = float(y[-8 * _SEASON[freq] :].mean())
+    total_range = None
     headline = {
         "series": label,
         "method": method,
@@ -697,6 +863,14 @@ def forecast(
     }
     if is_flow:
         headline["forecast total"] = round(float(point.sum()), 1)
+        if folds >= 3:
+            # how far the total over a whole horizon was out, fold by fold: errors on single steps partly cancel,
+            # so this is much narrower than adding the steps' own ranges up
+            out_by = float(np.sqrt(np.mean(chosen_errors.sum(axis=1) ** 2)))
+            reach = _t_quantile(1 - (1 - level) / 2, folds) * out_by
+            bottom = point.sum() - reach
+            headline["forecast total range"] = f"{max(bottom, 0.0) if never_negative else bottom:,.0f} to {point.sum() + reach:,.0f}"
+            total_range = (max(bottom, 0.0) if never_negative else bottom, point.sum() + reach)
     if weighted:
         headline[f"plan-to mean per {unit}"] = round(float(plan.mean()), 1)
         if is_flow:
@@ -727,8 +901,22 @@ def forecast(
         )
     else:
         assumptions.append("Holidays are not modelled: pass holidays='england' or your own dates if they matter.")
-    if ctx["drivers"] is not None:
-        listed = ", ".join(repr(n) for n in ctx["drivers"].columns)
+    if len(learned.columns):
+        assumptions.append(
+            f"The level is taken to have stepped on {', '.join(c[len('change on '):] for c in learned.columns)}, and to have stayed "
+            "there. The size of each step is worked out from the history on either side, alongside the weekly pattern, the "
+            "season and the trend, and carried into the forecast."
+        )
+    if stated is not None:
+        steps_stated = np.diff(np.r_[0.0, stated.to_numpy()])
+        when_stated = stated.index[steps_stated != 0]
+        assumptions.append(
+            "A change of your own is applied as given, not learned: "
+            + "; ".join(f"{steps_stated[stated.index.get_loc(t)]:+g} per {unit} from {t:%Y-%m-%d}" for t in when_stated)
+            + ". The forecast is right about it only if you are, and the interval allows nothing for its size being wrong."
+        )
+    if supplied_drivers:
+        listed = ", ".join(repr(n) for n in supplied_drivers)
         assumptions += [
             f"Drivers ({listed}): each is given one effect per unit, the same all year, worked out alongside the weekly "
             "pattern, the season and the trend. The effect is what a driver adds beyond those: a driver that follows the "
@@ -843,6 +1031,13 @@ def forecast(
         )
 
     details = {"backtest": backtest}
+    if total_range is not None:
+        details["total"] = pd.DataFrame({"forecast total": [float(point.sum())], "low": [total_range[0]], "high": [total_range[1]], "level": [level], "folds": [folds]})
+        assumptions.append(
+            f"The range for the total comes from how far the total over {horizon} {unit}s was out in each of the {folds} "
+            "backtests. Misses on single steps partly cancel over a period, so it is narrower than the steps' own "
+            "ranges added together. With so few backtests it is rough, and is widened to allow for that."
+        )
     if ctx["drivers"] is not None:
         laid = ctx["drivers"]
         cleaned = y
@@ -853,7 +1048,7 @@ def forecast(
         past, coming = laid.iloc[: len(dates)], laid.iloc[len(dates) :]
         swing = past.std().to_numpy()
         beyond = ((coming.min() < past.min()) | (coming.max() > past.max())).to_numpy()
-        details["drivers"] = pd.DataFrame(
+        details["drivers" if supplied_drivers else "changes"] = pd.DataFrame(
             {
                 "driver": list(laid.columns),
                 "effect per unit": effects,
@@ -866,19 +1061,22 @@ def forecast(
                 "forecast goes beyond the history": beyond,
             }
         )
-        used = coming.reset_index(names="time")
+        used = coming[supplied_drivers].reset_index(names="time")
         used.insert(1, "forecast", point)
-        details["driver values used"] = used
-        checks.append(
-            Check(
-                "future driver values are within what the history has seen",
-                not beyond.any(),
-                "every future value lies inside its driver's range in the history"
-                if not beyond.any()
-                else ", ".join(laid.columns[beyond]) + ": some future values are outside anything in the history. The forecast "
-                "carries the straight-line effect on past where it has been seen to hold",
-            )
-        )
+        if supplied_drivers:
+            details["driver values used"] = used
+        beyond = beyond & np.isin(laid.columns, supplied_drivers)  # a step that has happened is not beyond anything
+        if supplied_drivers:
+            checks.append(
+                Check(
+                    "future driver values are within what the history has seen",
+                    not beyond.any(),
+                    "every future value lies inside its driver's range in the history"
+                    if not beyond.any()
+                    else ", ".join(laid.columns[beyond]) + ": some future values are outside anything in the history. The forecast "
+                    "carries the straight-line effect on past where it has been seen to hold",
+                )
+          )
         alike = past.corr().abs().to_numpy().copy() if laid.shape[1] > 1 else np.zeros((1, 1))
         np.fill_diagonal(alike, 0)
         if laid.shape[1] > 1:
@@ -894,21 +1092,26 @@ def forecast(
         if folds:
             plain, _ = _backtest(y, dates, horizon, [method], ctx | {"drivers": None})
             without = float(np.abs(plain[method]).mean())
-            details["drivers"]["typical miss with the drivers"] = mae[method]
-            details["drivers"]["typical miss without them"] = without
-            checks.append(
-                Check(
-                    "the drivers improve the forecast",
-                    bool(mae[method] <= without * (1 - _CLEAR_MARGIN)),
-                    f"typical miss {mae[method]:.2f} with the drivers against {without:.2f} without, by the {method} method"
-                    + (
-                        ""
-                        if mae[method] <= without * (1 - _CLEAR_MARGIN)
-                        else f": not the {_CLEAR_MARGIN:.0%} better that would show they help. Leave them out, or the forecast is "
-                        "following noise in them"
-                    ),
-                )
-            )
+            effects_table = details["drivers" if supplied_drivers else "changes"]
+            told = "the drivers" if supplied_drivers else "the changes"
+            effects_table[f"typical miss with {told}"] = mae[method]
+            effects_table[f"typical miss without {'them' if supplied_drivers else 'being told'}"] = without
+            # a step well in the past is no news to a method that follows the recent level, so a change that
+            # does not improve the backtest is not a fault: the comparison is shown, and only drivers are judged
+            if supplied_drivers:
+                checks.append(
+                    Check(
+                        "the drivers improve the forecast",
+                        bool(mae[method] <= without * (1 - _CLEAR_MARGIN)),
+                        f"typical miss {mae[method]:.2f} with the drivers against {without:.2f} without, by the {method} method"
+                        + (
+                            ""
+                            if mae[method] <= without * (1 - _CLEAR_MARGIN)
+                            else f": not the {_CLEAR_MARGIN:.0%} better that would show they help. Leave them out, or the forecast is "
+                            "following noise in them"
+                        ),
+                    )
+              )
     if groups:
         counts = _holiday_counts(groups, dates, freq)
         effects = _holiday_effects(y, counts, _SEASON[freq], never_negative)
@@ -928,6 +1131,9 @@ def forecast(
         # a calendar of the caller's own cannot be found again from its name, so the dates themselves are kept
         **{f"holiday dates: {group}": ", ".join(f"{day:%Y-%m-%d}" for day in sorted(set(days))) for group, days in supplied.items()},
         under_cost=under_cost, name=name, period_start=period_start, period_end=period_end,
-        drivers=list(ctx["drivers"].columns) if ctx["drivers"] is not None else None, drivers_when=drivers_when,
+        drivers=supplied_drivers or None, drivers_when=drivers_when,
+        changes=None if changes is None else "; ".join(
+            f"{as_moment(c, 'changes'):%Y-%m-%d}" + (f": {changes[c]:+g}" if isinstance(changes, Mapping) else "") for c in changes
+        ),
     )
     return Result("forecast", headline, out, assumptions, checks, details=details, settings=settings, _plotter=_plot)

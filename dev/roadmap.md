@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.3.2 is on PyPI. 0.4.0 is built and waiting to
+Status at the time of writing: 0.4.0 is on PyPI. 0.4.1 is built and waiting to
 be released. Real-data validation, listed under 0.2.0, is still to begin.
 
 Two rules shape everything below.
@@ -74,7 +74,7 @@ No new questions answered; the ground the simulators will stand on.
 - [x] A saving's range and target share are the refits exactly as they came out; the centred figure is removed
 - [x] A check that every saving has a sign its scenario can produce, and one that each saving agrees with its range
 
-## 0.4.0: a proper kit (built, not yet released)
+## 0.4.0: a proper kit (released)
 
 - [x] `ht.help()`, `ht.demo()` and `python -m hospitools`: the package explains itself, with tutorials shipped inside it
 - [x] `spc`: process control charts
@@ -83,14 +83,21 @@ No new questions answered; the ground the simulators will stand on.
 - [x] Capacity and percentages in `occupancy`
 - [x] Outside drivers in `forecast`, with future values supplied by the caller
 
-## 0.4.x: outputs people can use, continued
+## 0.4.1: outputs people can use (built, not yet released)
 
-- A daytime peak in `beds`, learned from the times of day in the data, refused when the times are not real. Full hourly simulation waits for the ED simulator, where timestamps can be trusted
-- `group=` in `forecast`; an interval for a total; steadier holiday effects
-- Known step changes in `forecast`: a level shift from a date, learned from history or stated as an assumption
-- A scenario's size as a range (`stay=(0.85, 0.95)`), drawn afresh in each refit
-- Weekday-by-hour summary in `occupancy`
-- `spc` for rates (a count over a denominator) and for numbers that drift
+- [x] A daytime peak in `beds`, learned from the times of day in the data, refused when the times are not real. Full hourly simulation waits for the ED simulator, where timestamps can be trusted
+- [x] `group=` in `forecast`; a range for a total
+- [x] Known step changes in `forecast`: learned from history, or stated as an assumption
+- [x] A scenario's size as a range (`stay=(0.85, 0.95)`), drawn afresh in each refit
+- [x] The shape of a week, by weekday and hour, in `occupancy`
+- [x] `spc` for rates (a count over a denominator) and for numbers that drift
+
+Left over, for a later 0.4.x if wanted:
+
+- Steadier holiday effects when a holiday has been seen once or twice
+- Limits in `spc` that vary with the denominator (p and u charts)
+- Ranges from refitting, and scenario savings, for the daytime peak in `beds`
+- Group forecasts made to add up to the whole
 
 ## 0.5.0: emergency department
 

@@ -73,7 +73,8 @@ result.headline["share of counts above 92%"]
 a table with `from` dates for beds that open and close. The result adds the
 percentage occupied, how much of the time occupancy was above `full_at`, the
 longest run above it, and a check that fails if more patients were counted
-than there were beds.
+than there were beds. `result.details` also holds the usual shape of a week:
+the mean count by weekday, and by hour of each weekday with `freq="h"`.
 
 ### Forecasting
 
@@ -123,6 +124,26 @@ uses one without a contest.
 If running short costs more than having spare, say so. With `under_cost=3`
 (one too few is three times as bad as one too many) methods are judged on that
 cost, and the output gains a `plan` column: the figure to plan to.
+
+#### Totals, known changes and groups
+
+```python
+result = ht.forecast(attendances, when="arrived", horizon=28,
+                     changes=["2026-09-01"],     # the level stepped here: learn by how much
+                     group="site")               # forecast each site as well as the whole
+result.headline["forecast total range"]          # a range for the four weeks as a whole
+result.details["by group"]
+```
+
+- The **total** over the period gets its own range, from how far the total
+  was out in each backtest. It is far narrower than the daily ranges added up.
+- **`changes`** as a list of past dates learns each step's size, so the old
+  level stops pulling the forecast towards it. As a dictionary it states a
+  change the history cannot show: `changes={"2027-02-01": -12}` is twelve
+  fewer a day from February, applied as given and labelled as your assumption.
+- **`group`** forecasts each value of a column over the same span, each by
+  the method that did best for it, and checks that they add up to about the
+  whole. The whole is forecast directly and is the figure to use for it.
 
 #### Outside drivers
 
@@ -221,6 +242,24 @@ of stay. Yes/no columns are compared as shares. `adjust=["age",
 removes much of a difference that is only casemix. It cannot remove all of it:
 numbers are adjusted in five bands, and only for the columns you list.
 
+#### The daytime peak, and scenarios of uncertain size
+
+```python
+result = ht.beds(hospital.spells, group="ward_group", split="admission_method",
+                 period_start=hospital.start, period_end=hospital.end, daytime=True,
+                 scenarios=[ht.Scenario("shorter stays", stay=(0.85, 0.95))])
+result.headline["core beds at the daytime peak"]
+```
+
+- **`daytime=True`** adds the beds needed at the busiest hour. The simulation
+  still runs at midnight; the rise to each day's peak is taken from the
+  admission and discharge times in the data and added. It needs real times:
+  dates alone are refused, and discharge times that pile into one hour fail a
+  check. Scenario savings are still counted at midnight.
+- **A size given as a range** is drawn afresh in each refit, so the range for
+  the saving includes not knowing how big the change will be. The main
+  estimate uses the middle of the range.
+
 ### Has anything really changed?
 
 ```python
@@ -237,10 +276,12 @@ takes a value column, by day, whole week or whole month.
   against them. `changes=["2026-04-01"]` gives each side of a known change its
   own average and limits.
 - `better="lower"` or `"higher"` labels each signal an improvement or a concern.
+- `denominator="bed_days", per=1000` charts a rate. `chart="changes"` charts
+  the movement since the point before, for a number that drifts by nature.
 - Checks fail when the limits rest on too few points, when daily points carry
   a weekly pattern, when counts are too small for this kind of chart, and when
   neighbouring points are too alike (a number that drifts, such as a waiting
-  list size, needs a different chart).
+  list size, needs `chart="changes"`).
 
 ### How long does it take?
 
