@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.1 (not yet released)
+## 0.5.1
 
 Six faults found in review of 0.5.0, and two from a review of 0.4.3 that
 reached us late. Each has the reviewer's test, as given, in

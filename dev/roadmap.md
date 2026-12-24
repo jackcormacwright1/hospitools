@@ -145,7 +145,7 @@ Left out of `ed` on purpose, in rough order of how much they matter:
 - Growth, season and bank holidays in the arrivals (take them from `forecast`)
 - Scenarios that change the minutes, or the time needing no clinician
 
-## 0.5.1: review fixes (built, not yet released)
+## 0.5.1: review fixes (released)
 
 Six faults from review of 0.5.0, and two from a late review of 0.4.3: see the changelog.
 
