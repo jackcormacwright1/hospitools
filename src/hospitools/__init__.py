@@ -14,7 +14,7 @@ from hospitools.scenarios import Scenario
 from hospitools.results import Check, Result
 from hospitools.spc import spc
 
-__version__ = "0.4.3.dev0"
+__version__ = "0.4.3"
 
 __all__ = [
     "Check",

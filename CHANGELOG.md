@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.3 (not yet released)
+## 0.4.3
 
 Three faults in how random numbers were chosen, left over from the change in
 0.4.2. Two could alter a bed number with every check passing.
