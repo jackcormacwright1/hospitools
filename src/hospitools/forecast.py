@@ -573,6 +573,11 @@ def _add_up(result: Result, total, group, unit, level) -> Result:
     headline, details = dict(result.headline), dict(result.details)
     assumptions, checks = list(result.assumptions), list(result.checks)
     free_total = float(table.loc[whole, "value"].sum())
+    if total != "whole" and not free_total > 0:
+        raise ValueError(
+            f"the forecast from the history comes to {free_total:g} over the period ahead, so there is no pattern to spread a total "
+            f"of {float(total):g} over. An agreed total scales a forecast, and zero cannot be scaled: forecast a series that has activity in it"
+        )
 
     if total != "whole":
         factor = float(total) / free_total
@@ -592,10 +597,11 @@ def _add_up(result: Result, total, group, unit, level) -> Result:
         checks.append(
             Check(
                 "the agreed total is one the history supports",
-                bool(supported) if supported is not None else True,
+                bool(supported),  # with no range to set it beside, it has not been shown to be
                 f"the history alone gives {free_total:,.0f}"
                 + (
-                    " and no range could be worked out to compare the agreed total with"
+                    f", and {float(total):,.0f} was agreed. No range could be worked out for the history's own total (too little "
+                    "history to test the method on), so nothing here shows that the agreed figure is one the history supports"
                     if supported is None
                     else f" ({low:,.0f} to {high:,.0f}), and {float(total):,.0f} was agreed"
                     + ("" if supported else f": outside that range. The forecast is the agreed figure spread over the {unit}s, not what the history expects")

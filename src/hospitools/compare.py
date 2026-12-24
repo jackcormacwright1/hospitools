@@ -56,15 +56,21 @@ def _bootstrap(a: np.ndarray, b: np.ndarray, statistic, resamples: int, level: f
     return float(low), float(high)
 
 
-def _strata(data: pd.DataFrame, adjust: list[str]) -> pd.Series:
-    """One label per row from the adjustment columns. Numbers with many values are cut into fifths."""
-    parts = []
+def _strata(data: pd.DataFrame, adjust: list[str]) -> tuple[pd.Series, dict]:
+    """One label per row from the adjustment columns, and the bands any number was cut into.
+
+    Numbers with many values are cut into fifths of the rows given. Those rows must be the two groups being
+    compared and no others: bands learned from every group in the table move when a group is added, and the
+    difference between two groups would then depend on a third.
+    """
+    parts, bands = [], {}
     for column in adjust:
         values = data[column]
         if pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values) and values.nunique() > 8:
             values = pd.qcut(values, 5, duplicates="drop")
+            bands[column] = ", ".join(f"{band.left:g} to {band.right:g}" for band in values.cat.categories)
         parts.append(values.astype(str))
-    return parts[0].str.cat(parts[1:], sep=" | ") if len(parts) > 1 else parts[0]
+    return (parts[0].str.cat(parts[1:], sep=" | ") if len(parts) > 1 else parts[0]), bands
 
 
 def _standardised(values: np.ndarray, strata: np.ndarray, weights: dict) -> float:
@@ -221,14 +227,24 @@ def compare(
 
     used_counts, adjusted_counts = set(), set()
     z = NormalDist().inv_cdf(1 - (1 - level) / 2)
-    strata = _strata(data, held).to_numpy() if adjust else None
     # the same rows in a different order must give the same ranges for the same seed
-    order = np.lexsort((strata, y)) if adjust else np.argsort(y, kind="stable")
-    y, groups, strata = y[order], groups[order], (strata[order] if adjust else None)
+    order = np.argsort(y, kind="stable")
+    y, groups = y[order], groups[order]
+    held_values = data[held].iloc[order].reset_index(drop=True) if adjust else None
     b = y[groups == reference]
-    rows, matched_shares = [], []
+    rows, matched_shares, band_rows = [], [], []
     for name in others:
         a = y[groups == name]
+        if adjust:
+            # the bands for this comparison come from these two groups alone, so no other group can move them
+            pair = (groups == name) | (groups == reference)
+            labels, bands = _strata(held_values[pair], held)
+            labels = labels.to_numpy()
+            in_group = (groups == name)[pair]
+            # rows with the same outcome are put in the order of their strata, so ties cannot depend on the order of the table
+            first, second = np.lexsort((labels[in_group], a)), np.lexsort((labels[~in_group], b))
+            a, strata_a, b_adjusted, strata_b = a[first], labels[in_group][first], b[second], labels[~in_group][second]
+            band_rows += [{"group": name, "reference": reference, "adjusted for": adjust[held.index(column)], "bands": cut} for column, cut in bands.items()]
         # each group's random numbers come from its own values, so neither what a group is called nor which other
         # groups are in the table can change its range
         rng = np.random.default_rng([seed, zlib.crc32(np.ascontiguousarray(a, dtype="float64").tobytes())])
@@ -239,9 +255,7 @@ def compare(
             adjusted_counts.add(resamples_adjusted)
         base = {"group": name, "reference": reference, "rows in group": len(a), "rows in reference": len(b)}
         if adjust:
-            difference, low, high, matched = _adjusted_difference(
-                a, strata[groups == name], b, strata[groups == reference], resamples_adjusted, level, rng
-            )
+            difference, low, high, matched = _adjusted_difference(a, strata_a, b_adjusted, strata_b, resamples_adjusted, level, rng)
             matched_shares.append(matched)
             label = "share (adjusted)" if is_share else "mean (adjusted)"
             rows.append(base | {"measure": label, "group value": np.nan, "reference value": np.nan, "difference": difference, "low": low, "high": high})
@@ -301,7 +315,9 @@ def compare(
             f"Its range comes from redrawing the data {_span(adjusted_counts)} times. "
             "Only averages are adjusted, not medians. Numbers are adjusted for in five bands, so differences "
             "within a band are not removed, and nothing that was not listed is adjusted for at all: "
-            "an adjusted difference can still reflect casemix."
+            "an adjusted difference can still reflect casemix. The bands are fifths of the two groups being compared, "
+            "taken together, so each comparison has its own and no other group in the table can move them"
+            + (" (.details['adjustment bands'])." if band_rows else ".")
         )
     if dropped:
         assumptions.append(f"{dropped} rows with something missing were left out.")
@@ -345,4 +361,4 @@ def compare(
         **({} if is_share else {"resamples used for means and medians": _span(used_counts)}),
         **({"resamples used for adjusted differences": _span(adjusted_counts)} if adjust else {}),
     )
-    return Result("compare", headline, out, assumptions, checks, details={"groups": summary}, settings=settings, _plotter=_plot)
+    return Result("compare", headline, out, assumptions, checks, details={"groups": summary} | ({"adjustment bands": pd.DataFrame(band_rows)} if band_rows else {}), settings=settings, _plotter=_plot)

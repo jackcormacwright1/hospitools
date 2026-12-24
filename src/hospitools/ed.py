@@ -22,6 +22,7 @@ _SUPPORTS = {"demand", "capacity"}
 _MIN_DAYS = 14
 _MIN_REFITS = 2
 _SETTLE = 0.25  # hours
+_MIN_SEEN_IN_STREAM = 30  # rows with a first-seen time a stream needs before its own times after being seen are used
 _MIN_QUEUED_HOURS, _MIN_PICKED_UP = 3.0, 20  # how much queueing an hour of the day needs before its capacity can be read off
 _normal_to_share = np.frompyfunc(lambda z: 0.5 * (1 + math.erf(z / math.sqrt(2))), 1, 1)
 _HOUR = pd.Timedelta(hours=1)
@@ -94,6 +95,7 @@ class _Model:
     capacity: pd.DataFrame | None = None  # what was learned about each hour of the day
     level: float = 1.0  # what the capacity read off the pick-ups was multiplied by so that the simulated wait matches the recorded one
     waited: dict | None = None  # the recorded waits to be seen: overall mean and by hour of arrival
+    borrowed: tuple = ()  # streams with too few first-seen times, given everyone's times after being seen
 
 
 def _read_staff(staff) -> np.ndarray:
@@ -293,11 +295,18 @@ def _fit(data: pd.DataFrame, begin: pd.Timestamp, days: int, streams: list[str],
     pace = np.tile(np.where(each > 0, 1.0 / np.where(each > 0, each, 1.0), 1.0), 7)
     both = finished & np.isfinite(seen) & (left >= seen)
     after = [np.sort((left - seen)[both & (number == k)]) for k in range(len(streams))]
+    # a stream whose patients have no first-seen time has nothing to draw from. It borrows everyone else's, and a check says so.
+    thin = [k for k in range(len(streams)) if len(after[k]) < _MIN_SEEN_IN_STREAM]
+    if thin:
+        pooled = np.sort((left - seen)[both])
+        if len(pooled) < _MIN_SEEN_IN_STREAM:
+            raise ColumnError("too few rows have both a first-seen time and a leaving time to learn the time after being seen from")
+        after = [pooled if k in thin else a for k, a in enumerate(after)]
     was_seen = np.isfinite(seen) & (seen >= since.to_numpy(dtype=float))
     wait = (seen - since.to_numpy(dtype=float))[was_seen]
     by_arrival = pd.Series(wait).groupby(hour_of_day[was_seen]).mean().reindex(range(24))
     waited = {"mean": float(wait.mean()), "by hour": by_arrival.to_numpy(dtype=float), "rows": int(was_seen.sum())}
-    return _Model(rate, max(extra, 0.0), pool, streams, weight * 60.0, rota, seen_hours, days, code, pace, delay, after, learned, level, waited)
+    return _Model(rate, max(extra, 0.0), pool, streams, weight * 60.0, rota, seen_hours, days, code, pace, delay, after, learned, level, waited, tuple(streams[k] for k in thin))
 
 
 # ---- the simulated patients ------------------------------------------------------------------------
@@ -653,9 +662,6 @@ def ed(
     scenarios = check_scenarios(scenarios, "ed", _SUPPORTS)
     asked = {s.name: s for s in scenarios}
     scenarios = [s.settled() for s in scenarios]
-    for scenario in asked.values():
-        if any(_ends(part.admissions)[1] > 2 for part in scenario.parts):
-            raise ValueError(f"scenario {scenario.name!r} more than doubles arrivals. That is further from the data than this can speak to")
     if seen and staff is None and minutes is None:
         raise ValueError(
             "with seen=, ed learns how many patients an hour the department can see, but the same capacity could be 5 "
@@ -700,7 +706,25 @@ def ed(
     streams = [str(s) for s in first_seen["group"]]
     if len(streams) > 12:
         raise ColumnError(f"{group!r} has {len(streams)} different values: too many streams to simulate one by one. Use a broader grouping")
-    check_scenarios(scenarios, "ed", _SUPPORTS, streams if group else None)
+    if not group:
+        named = sorted({g for scenario in scenarios for part in scenario.parts for g in (part.groups or ())})
+        if named:
+            raise ValueError(
+                f"a scenario names the groups {named}, but ed was given no group= column to find them in. Without it the "
+                "change would apply to nobody: say which column holds the streams"
+            )
+    check_scenarios(scenarios, "ed", _SUPPORTS, streams)
+    # 4 and 5. what a scenario does to arrivals once all its parts are multiplied together, at the top of any range
+    for scenario in asked.values():
+        most = np.ones(len(streams))
+        for part in scenario.parts:
+            on = np.array([part.groups is None or name in part.groups for name in streams])
+            most = np.where(on, most * _ends(part.admissions)[1], most)
+        if most.max() > 2 + 1e-9:
+            raise ValueError(
+                f"scenario {scenario.name!r} multiplies arrivals by {most.max():g} once its parts are put together, which more "
+                "than doubles them. That is further from the data than this can speak to"
+            )
     per_patient = _read_minutes(minutes, streams, bool(group)) if minutes is not None or not seen else None
     # the data's own fingerprint: the same attendances give the same random numbers, whatever order or names they come in
     stamps = np.sort(data["start"].to_numpy(dtype="datetime64[ns]").astype("int64"))
@@ -741,6 +765,13 @@ def ed(
                if learned else "Either the staff given is too low or the minutes too high for this department")
         )
     for scenario in scenarios:
+        expected = model.rate.sum() * weeks * float(mix @ _multipliers(scenario, streams))
+        if expected < 200:
+            raise ValueError(
+                f"scenario {scenario.name!r} leaves about {expected:.0f} arrivals in the {weeks} weeks simulated"
+                + (": no patients at all" if expected == 0 else "")
+                + ". That is too few to measure a wait from. A department with no arrivals has no queue, and needs no simulation"
+            )
         if not keeps_up(scenario):
             raise ValueError(
                 f"under scenario {scenario.name!r} as much work arrives as the clinicians on duty can do, or more, so the queue "
@@ -995,6 +1026,24 @@ def ed(
             + ("" if close else ". They should agree before any scenario is believed: see .details['fit']"),
         ),
     ]
+    if group and len(streams) > 1:
+        # the whole can match while one group is badly out, so each group is set beside its own figures too
+        apart = []
+        for k, name in enumerate(streams):
+            there, simulated = model.seen_hours[name], base["spent"][base["stream"] == k]
+            if len(there) >= 100 and len(simulated) >= 100:
+                gap = float((simulated <= target).mean() - (there <= target).mean())
+                if abs(gap) > 0.08:
+                    apart.append(f"{name!r} ({(simulated <= target).mean():.1%} simulated, {(there <= target).mean():.1%} in your table)")
+        checks.append(
+            Check(
+                "each group's simulated times match its own in your table",
+                not apart,
+                f"every group with at least 100 attendances is within 8 points on the share leaving within {target:g} hours"
+                if not apart
+                else "not for " + "; ".join(sorted(apart)) + ". What a scenario does to that group, and to the whole, should not be relied on: see .details['fit']",
+            )
+        )
     classic = [
         Check(
             "there is time left once waiting and the clinician are taken off",
@@ -1096,6 +1145,16 @@ def ed(
                         + ("" if close_enough else ". The simulation uses the measured capacity and the rota. One of the three is wrong"),
                     )
                 )
+        if model.borrowed:
+            checks.append(
+                Check(
+                    "every group has first-seen times of its own",
+                    False,
+                    f"fewer than {_MIN_SEEN_IN_STREAM} rows in " + ", ".join(map(repr, sorted(model.borrowed))) + f" have a usable {seen!r}. "
+                    "Their time from first being seen to leaving is drawn from every group's together, which may not be like theirs. "
+                    "If these patients are seen somewhere this column does not record, simulate them separately or leave them out",
+                )
+            )
         if out_of_order:
             checks.append(Check(f"every {seen!r} lies within the visit", False, f"{out_of_order} rows have {seen!r} before {start!r} or after {end!r}. They are treated as never seen"))
     else:
