@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (not yet released)
+## 0.4.0
 
 A proper kit: three new tools, help from inside the package, and two of the
 existing tools taken further. Nothing that 0.3.2 computed has changed.
