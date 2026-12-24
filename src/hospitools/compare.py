@@ -7,6 +7,8 @@ called clear when the range does not include zero.
 
 from __future__ import annotations
 
+import zlib
+
 from collections.abc import Iterable
 from statistics import NormalDist
 
@@ -207,7 +209,6 @@ def compare(
         reference = same_text[0]
     others = [name for name in names if name != reference]
 
-    rng = np.random.default_rng(seed)
     resamples_used = int(max(200, min(resamples, _MAX_DRAWS // max(len(y), 1))))
     resamples_adjusted = min(resamples_used, _ADJUSTED_RESAMPLES)  # each one refits every stratum, so fewer
     z = NormalDist().inv_cdf(1 - (1 - level) / 2)
@@ -219,6 +220,9 @@ def compare(
     rows, matched_shares = [], []
     for name in others:
         a = y[groups == name]
+        # each group's random numbers come from its own values, so neither what a group is called nor which other
+        # groups are in the table can change its range
+        rng = np.random.default_rng([seed, zlib.crc32(np.ascontiguousarray(a, dtype="float64").tobytes())])
         base = {"group": name, "reference": reference, "rows in group": len(a), "rows in reference": len(b)}
         if adjust:
             difference, low, high, matched = _adjusted_difference(

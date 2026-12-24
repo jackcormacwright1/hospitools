@@ -228,12 +228,22 @@ def occupancy(
             current = current + 1 if flag else 0
             longest = max(longest, current)
         over = int((share > 1).sum())
+        over_by_group = []
+        if group and beds_there.by_group:
+            # the whole can be well within its beds while one ward is over its own
+            in_period = out[out["time"].isin(settled.index)]
+            for name, part in in_period.groupby("group", sort=True):
+                excess = (part["occupied"] - part["capacity"]).to_numpy()
+                if (excess > 0).any():
+                    over_by_group.append(f"{name}: {int((excess > 0).sum())} counts above its capacity, by up to {int(np.ceil(excess.max()))} beds")
         headline |= {
             "mean percent occupied": round(100 * float(share.mean()), 1),
             "peak percent occupied": round(100 * float(share.max()), 1),
             f"share of counts above {full_at:.0%}": round(float(above.mean()), 3),
             f"longest run of counts above {full_at:.0%}": longest,
         }
+        if group and beds_there.by_group:
+            headline["groups above their own capacity at some count"] = len(over_by_group)
         assumptions.append(
             "Percentages are beds occupied over the beds given as capacity at that moment. With groups they are "
             + ("worked out for each group, and for the whole against the sum of the groups' beds." if group and beds_there.by_group
@@ -245,10 +255,14 @@ def occupancy(
         checks.append(
             Check(
                 "occupancy never exceeds the beds given",
-                over == 0,
-                "every count is at or below capacity"
-                if over == 0
-                else f"{over} counts are above capacity, by up to {int(np.ceil((settled - available.loc[settled.index]).max()))} beds. Either "
+                over == 0 and not over_by_group,
+                ("every count is at or below capacity" + (", in every group and for the whole" if group and beds_there.by_group else ""))
+                if over == 0 and not over_by_group
+                else "; ".join(
+                    ([f"the whole: {over} counts above capacity, by up to {int(np.ceil((settled - available.loc[settled.index]).max()))} beds"] if over else [])
+                    + over_by_group
+                )
+                + ". Either "
                 "extra beds were open that the capacity leaves out, or the capacity is too low, or the table holds stays "
                 "that were not in these beds",
             )

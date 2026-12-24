@@ -151,7 +151,7 @@ class Scenario:
             return self
 
         def fixed(part: Scenario) -> Scenario:
-            rng = None if seed is None else np.random.default_rng([*seed, part.key()])
+            rng = None if seed is None else np.random.default_rng([*seed, part.key(groups=False)])
             sizes = {}
             for label in ("admissions", "stay"):
                 low, high = _ends(getattr(part, label))
@@ -162,13 +162,16 @@ class Scenario:
             return fixed(self)
         return Scenario(self.name, _parts=tuple(sorted((fixed(part) for part in self._parts), key=lambda part: part.key())))
 
-    def key(self) -> int:
+    def key(self, groups: bool = True) -> int:
         """A number that identifies what a single change does, whatever it is called.
 
         Used to order changes and to give each its own stream of random
-        numbers, so that renaming a scenario cannot alter a result.
+        numbers, so that renaming a scenario cannot alter a result. With
+        ``groups=False`` the groups it applies to are left out as well, so
+        that renaming a ward cannot either: that is the form random numbers
+        are drawn by.
         """
-        content = (self.admissions, self.stay, tuple(sorted(self.divert.items())), self.long_stay, self.groups,
+        content = (self.admissions, self.stay, tuple(sorted(self.divert.items())), self.long_stay, self.groups if groups else None,
                    str(self.starts), str(self.ends))
         return zlib.crc32(repr(content).encode())
 
