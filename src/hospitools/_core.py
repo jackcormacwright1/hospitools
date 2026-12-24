@@ -17,8 +17,10 @@ The short version:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+import numpy as np
 import pandas as pd
 
 from hospitools.columns import ColumnError, _example_rows, as_flags, as_moment, label_groups, resolve_columns
@@ -45,7 +47,7 @@ def record_settings(tool: str, table, columns: dict, **arguments) -> dict:
         if value is None or isinstance(value, (bool, int, float, str)):
             return value
         if isinstance(value, pd.Timestamp):
-            return value.to_pydatetime()
+            return value.floor("us").to_pydatetime()  # a plain date and time holds nothing finer
         if isinstance(value, dict):
             return ", ".join(f"{k}: {plain(v)}" for k, v in value.items()) or None
         if isinstance(value, (list, tuple, set, pd.Index)):
@@ -66,6 +68,84 @@ def record_settings(tool: str, table, columns: dict, **arguments) -> dict:
     settings |= {f"column used as {role}": name for role, name in columns.items() if name}
     settings |= {name: plain(value) for name, value in arguments.items()}
     return settings
+
+
+@dataclass
+class Capacity:
+    """How many there are of something (beds, staff, slots) over time, for the whole and for each group.
+
+    Capacity is always a schedule: each value holds from its date until the
+    next one. A single number is the schedule with one row.
+    """
+
+    schedules: dict  # group, or None for the whole -> (dates each value starts from, values)
+
+    @property
+    def by_group(self) -> bool:
+        return None not in self.schedules
+
+    def at(self, times, group=None) -> np.ndarray:
+        """The capacity at each time. With ``group`` left out: the whole, which is the sum of the groups if they were given."""
+        if group is None and self.by_group:
+            return np.sum([self.at(times, g) for g in self.schedules], axis=0)
+        starts, values = self.schedules[group]
+        position = np.searchsorted(starts, np.asarray(times, dtype="datetime64[ns]"), side="right") - 1
+        return np.where(position >= 0, values[np.maximum(position, 0)], np.nan)
+
+
+def read_capacity(capacity, groups=None) -> Capacity:
+    """Read ``capacity=`` in any of the forms a tool accepts.
+
+    - a number: that many throughout;
+    - ``{group: number}``: that many in each group throughout;
+    - a table with a ``capacity`` column, and optionally ``from`` (the date
+      each value starts to hold; one row with no ``from`` holds throughout)
+      and ``group``.
+
+    ``groups`` are the groups in the data. Capacity given by group must cover
+    every one of them.
+    """
+    def number(value, what):
+        if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)) or not np.isfinite(value) or value <= 0:
+            raise ValueError(f"capacity must be a positive number, got {value!r} for {what}")
+        return float(value)
+
+    always = np.array([np.datetime64("1677-09-22", "ns")])  # before any date that can be held
+    if isinstance(capacity, Mapping):
+        schedules = {str(g): (always, np.array([number(v, g)])) for g, v in capacity.items()}
+    elif isinstance(capacity, pd.DataFrame):
+        if "capacity" not in capacity.columns:
+            raise ValueError("a capacity table needs a column called 'capacity', and may have 'from' and 'group'")
+        unknown = sorted(set(capacity.columns) - {"capacity", "from", "group"})
+        if unknown:
+            raise ValueError(f"a capacity table has columns 'capacity', 'from' and 'group' only; found {unknown}")
+        table = capacity.copy()
+        table["capacity"] = [number(v, "a row of the table") for v in table["capacity"]]
+        if "from" in table.columns:
+            table["from"] = [np.datetime64("1677-09-22", "ns") if pd.isna(v) else np.datetime64(as_moment(v, "from"), "ns") for v in table["from"]]
+        else:
+            table["from"] = always[0]
+        table["group"] = table["group"].astype(str) if "group" in table.columns else None
+        schedules = {}
+        for g, part in table.groupby("group", sort=True, dropna=False) if "group" in capacity.columns else [(None, table)]:
+            part = part.sort_values("from")
+            if part["from"].duplicated().any():
+                raise ValueError("a capacity table has two rows starting on the same date" + (f" for {g!r}" if g is not None else ""))
+            schedules[g] = (part["from"].to_numpy(dtype="datetime64[ns]"), part["capacity"].to_numpy(dtype=float))
+    else:
+        schedules = {None: (always, np.array([number(capacity, "capacity")]))}
+    if None not in schedules:
+        if groups is None:
+            raise ValueError("capacity was given by group, so the tool needs group= as well")
+        missing = sorted(set(groups) - set(schedules))
+        extra = sorted(set(schedules) - set(groups))
+        if missing or extra:
+            raise ValueError(
+                "capacity by group must name the groups in the data"
+                + (f"; no capacity for {missing}" if missing else "")
+                + (f"; not in the data: {extra}" if extra else "")
+            )
+    return Capacity(schedules)
 
 
 def flag_column(name: str) -> str:

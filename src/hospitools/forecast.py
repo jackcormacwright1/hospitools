@@ -22,7 +22,7 @@ import pandas as pd
 from hospitools.calendars import holiday_groups
 from hospitools.charts import Chart, Layer
 from hospitools._core import monday_of, read_intervals, record_settings, steps, whole_weeks
-from hospitools.columns import ColumnError, copied_rows_check, finite_numbers, whole_number
+from hospitools.columns import ColumnError, copied_rows_check, finite_numbers, resolve_columns, whole_number
 from hospitools.results import Check, Result
 
 _SEASON = {"h": 168, "D": 7, "W": 1}  # how many steps before the weekly pattern repeats
@@ -343,12 +343,73 @@ def _run(name, y, dates, future, ctx):
     """Run one method, taking holidays out of the history first and putting them back into the forecast."""
     groups, freq = ctx["groups"], ctx["freq"]
     if not groups or (name == "prophet" and freq == "D"):  # Prophet handles daily holidays itself
-        return _METHODS[name](y, dates, future, ctx)
+        return _with_drivers(name, y, dates, future, ctx)
     counts = _holiday_counts(groups, dates, freq)
     effects = _holiday_effects(y, counts, _SEASON[freq], ctx["multiplicative"])
     cleaned = _apply_holidays(y, counts, effects, ctx["multiplicative"], undo=True)
-    ahead = _METHODS[name](cleaned, dates, future, ctx)
+    ahead = _with_drivers(name, cleaned, dates, future, ctx)
     return _apply_holidays(ahead, _holiday_counts(groups, future, freq), effects, ctx["multiplicative"])
+
+
+# ---- drivers: outside numbers whose future values the caller supplies -------------------------
+
+
+def _read_drivers(drivers, drivers_when, when, freq, dates, future):
+    """The drivers laid out one row per step, over the history and the forecast. Refuses any step without a value."""
+    if not isinstance(drivers, pd.DataFrame):
+        raise ColumnError("drivers must be a table (a pandas DataFrame) with a date column and one column per driver")
+    date_column = drivers_when or (when if when in drivers.columns else None)
+    if date_column is None or date_column not in drivers.columns:
+        raise ColumnError(
+            f"the drivers table has no column called {drivers_when or when!r}. Say which column holds its dates with drivers_when="
+        )
+    names = [c for c in drivers.columns if c != date_column]
+    if not names:
+        raise ColumnError("the drivers table has a date column and nothing else: add one column per driver")
+    stamp = resolve_columns(drivers, ["when"], {"when": date_column}, datetimes=["when"])["when"]
+    if stamp.isna().any():
+        raise ColumnError(f"{int(stamp.isna().sum())} rows of the drivers table have no date")
+    values = pd.DataFrame({str(n): finite_numbers(drivers[n], str(n)).to_numpy() for n in names})
+    step = stamp.dt.floor("h" if freq == "h" else "D").to_numpy()
+    if freq == "W":
+        step = monday_of(stamp).to_numpy()
+    laid = values.groupby(step).mean()  # several rows in one step (hourly weather for a daily forecast) are averaged
+    laid = laid.reindex(dates.append(future))
+    for n in laid.columns:
+        gaps = laid.index[laid[n].isna().to_numpy()]
+        if len(gaps):
+            where = "the forecast" if gaps[0] > dates[-1] else "the history"
+            raise ColumnError(
+                f"driver {n!r} has no value for {len(gaps)} {_UNIT[freq]}s, the first being {gaps[0]:%Y-%m-%d %H:%M} in {where}. "
+                "A driver needs a value for every step of the history and of the forecast: its future values are yours "
+                "to supply, from a plan or from someone else's forecast"
+            )
+        if np.ptp(laid[n].to_numpy()[: len(dates)]) == 0:
+            raise ColumnError(
+                f"driver {n!r} has the same value throughout the history, so there is nothing to learn its effect from. "
+                "For a change with no precedent, forecast without it and adjust the result by an assumption of your own"
+            )
+    return laid
+
+
+def _driver_effects(y, dates, ctx):
+    """What each driver adds per unit, beyond the weekly pattern, the season and the trend, and the history's averages."""
+    matrix = ctx["drivers"].reindex(dates).to_numpy()
+    centre = matrix.mean(axis=0)
+    span = (dates[-1] - dates[0]).days + 1
+    design = _design(dates, dates[0], ctx["freq"], span)
+    coefficients, *_ = np.linalg.lstsq(np.column_stack([design, matrix - centre]), y, rcond=None)
+    return coefficients[design.shape[1] :], centre
+
+
+def _with_drivers(name, y, dates, future, ctx):
+    """Run one method on the history with the drivers' effects taken out, then put them back for the future values."""
+    if ctx.get("drivers") is None:
+        return _METHODS[name](y, dates, future, ctx)
+    effects, centre = _driver_effects(y, dates, ctx)
+    cleaned = y - (ctx["drivers"].reindex(dates).to_numpy() - centre) @ effects
+    ahead = _METHODS[name](cleaned, dates, future, ctx)
+    return ahead + (ctx["drivers"].reindex(future).to_numpy() - centre) @ effects
 
 
 # ---- backtest, intervals and choosing --------------------------------------------------------
@@ -440,6 +501,8 @@ def forecast(
     name: str | None = None,
     period_start: str | pd.Timestamp | None = None,
     period_end: str | pd.Timestamp | None = None,
+    drivers: pd.DataFrame | None = None,
+    drivers_when: str | None = None,
 ) -> Result:
     """Forecast any series that can be laid out by hour, day or week.
 
@@ -490,13 +553,26 @@ def forecast(
         The span the table covers. ``period_end`` is exclusive. If left out,
         the span runs from the first to the last date in the table, and the
         last day is taken to be complete.
+    drivers
+        A second table of outside numbers that move the series and whose
+        future values you can supply: temperature, a planned number of clinics,
+        staff on shift. One row per day (or hour, or week) with a date column
+        and one column per driver, covering the whole history **and** every
+        step of the forecast. The forecast is then for those future values, so
+        changing them answers "what would we expect if...". The effect is what
+        has gone with each driver in the past, which is not always what
+        changing it would cause: see the result's assumptions.
+    drivers_when
+        Name of the date column in ``drivers``. Defaults to the same name as
+        ``when``.
 
     Returns
     -------
     Result
         ``.to_frame()`` holds the history and the forecast with its interval;
         ``.details["backtest"]`` compares the methods that were tried, and
-        ``.details["holidays"]`` gives the holiday effects when they are used.
+        ``.details["holidays"]`` gives the holiday effects when they are used,
+        and ``.details["drivers"]`` what each driver adds per unit.
 
     Examples
     --------
@@ -540,7 +616,11 @@ def forecast(
     label = f"{label} per {unit}" if is_flow else f"{label} ({unit} by {unit})"
 
     groups = _resolve_holidays(holidays, dates[0], future[-1] + _STEP[freq])
-    ctx = {"freq": freq, "groups": groups, "multiplicative": never_negative, "prophet_holidays": None}
+    ctx = {"freq": freq, "groups": groups, "multiplicative": never_negative, "prophet_holidays": None, "drivers": None}
+    if drivers is not None:
+        ctx["drivers"] = _read_drivers(drivers, drivers_when, when, freq, dates, future)
+    elif drivers_when is not None:
+        raise ValueError("drivers_when names the date column of a drivers table, and no drivers table was given")
     if groups:
         ctx["prophet_holidays"] = pd.DataFrame(
             {"holiday": np.repeat(list(groups), [len(d) for d in groups.values()]),
@@ -647,6 +727,23 @@ def forecast(
         )
     else:
         assumptions.append("Holidays are not modelled: pass holidays='england' or your own dates if they matter.")
+    if ctx["drivers"] is not None:
+        listed = ", ".join(repr(n) for n in ctx["drivers"].columns)
+        assumptions += [
+            f"Drivers ({listed}): each is given one effect per unit, the same all year, worked out alongside the weekly "
+            "pattern, the season and the trend. The effect is what a driver adds beyond those: a driver that follows the "
+            "calendar, as temperature does, shares its effect with the season and cannot be fully told apart from it.",
+            "The forecast is for the future driver values you supplied. If those are themselves forecasts, their "
+            "uncertainty is not in the interval here, which is then too narrow.",
+            "The backtest used the driver values in the table for the periods it held out. If those are what turned "
+            "out, and your future values are forecasts, the backtest flatters the method: to test fairly, give past "
+            "forecasts as they were issued.",
+            "A driver's effect is what has gone with it in the past. For something nobody chooses, such as weather, that is "
+            "a fair guide to what it does. For something the hospital sets in response to demand, such as staffing, it "
+            "is not: more staff are rostered when more patients are expected, so the two rise together whatever "
+            "staff do to the number. Changing such a driver's future values shows what usually goes with that "
+            "staffing, not what adding staff would cause.",
+        ]
     if folds:
         assumptions.append(
             f"The {level:.0%} interval is set from how far the method missed in the backtest, "
@@ -746,6 +843,72 @@ def forecast(
         )
 
     details = {"backtest": backtest}
+    if ctx["drivers"] is not None:
+        laid = ctx["drivers"]
+        cleaned = y
+        if groups:
+            counts = _holiday_counts(groups, dates, freq)
+            cleaned = _apply_holidays(y, counts, _holiday_effects(y, counts, _SEASON[freq], never_negative), never_negative, undo=True)
+        effects, _ = _driver_effects(cleaned, dates, ctx)
+        past, coming = laid.iloc[: len(dates)], laid.iloc[len(dates) :]
+        swing = past.std().to_numpy()
+        beyond = ((coming.min() < past.min()) | (coming.max() > past.max())).to_numpy()
+        details["drivers"] = pd.DataFrame(
+            {
+                "driver": list(laid.columns),
+                "effect per unit": effects,
+                "typical swing": swing,
+                "effect of a typical swing": effects * swing,
+                "lowest in history": past.min().to_numpy(),
+                "highest in history": past.max().to_numpy(),
+                "lowest in forecast": coming.min().to_numpy(),
+                "highest in forecast": coming.max().to_numpy(),
+                "forecast goes beyond the history": beyond,
+            }
+        )
+        used = coming.reset_index(names="time")
+        used.insert(1, "forecast", point)
+        details["driver values used"] = used
+        checks.append(
+            Check(
+                "future driver values are within what the history has seen",
+                not beyond.any(),
+                "every future value lies inside its driver's range in the history"
+                if not beyond.any()
+                else ", ".join(laid.columns[beyond]) + ": some future values are outside anything in the history. The forecast "
+                "carries the straight-line effect on past where it has been seen to hold",
+            )
+        )
+        alike = past.corr().abs().to_numpy().copy() if laid.shape[1] > 1 else np.zeros((1, 1))
+        np.fill_diagonal(alike, 0)
+        if laid.shape[1] > 1:
+            pair = np.unravel_index(alike.argmax(), alike.shape)
+            checks.append(
+                Check(
+                    "the drivers can be told apart",
+                    bool(alike.max() < 0.95),
+                    f"the two most alike are {laid.columns[pair[0]]!r} and {laid.columns[pair[1]]!r} (correlation {alike.max():.2f})"
+                    + ("" if alike.max() < 0.95 else ": they move together so closely that their separate effects mean nothing. Keep one"),
+                )
+            )
+        if folds:
+            plain, _ = _backtest(y, dates, horizon, [method], ctx | {"drivers": None})
+            without = float(np.abs(plain[method]).mean())
+            details["drivers"]["typical miss with the drivers"] = mae[method]
+            details["drivers"]["typical miss without them"] = without
+            checks.append(
+                Check(
+                    "the drivers improve the forecast",
+                    bool(mae[method] <= without * (1 - _CLEAR_MARGIN)),
+                    f"typical miss {mae[method]:.2f} with the drivers against {without:.2f} without, by the {method} method"
+                    + (
+                        ""
+                        if mae[method] <= without * (1 - _CLEAR_MARGIN)
+                        else f": not the {_CLEAR_MARGIN:.0%} better that would show they help. Leave them out, or the forecast is "
+                        "following noise in them"
+                    ),
+                )
+            )
     if groups:
         counts = _holiday_counts(groups, dates, freq)
         effects = _holiday_effects(y, counts, _SEASON[freq], never_negative)
@@ -765,5 +928,6 @@ def forecast(
         # a calendar of the caller's own cannot be found again from its name, so the dates themselves are kept
         **{f"holiday dates: {group}": ", ".join(f"{day:%Y-%m-%d}" for day in sorted(set(days))) for group, days in supplied.items()},
         under_cost=under_cost, name=name, period_start=period_start, period_end=period_end,
+        drivers=list(ctx["drivers"].columns) if ctx["drivers"] is not None else None, drivers_when=drivers_when,
     )
     return Result("forecast", headline, out, assumptions, checks, details=details, settings=settings, _plotter=_plot)

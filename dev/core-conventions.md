@@ -83,9 +83,11 @@ Capacity is always a schedule, never a single number: a table of (`from`,
 `capacity`) rows, where each value holds until the next row. A constant is the
 one-row case.
 
-Today: no tool has resources. `beds` reports demand for beds with unlimited
-supply. First use: `capacity=` in `occupancy` (0.3), then the ED simulator
-(0.4), which cannot be written without it.
+Today (0.4): `_core.read_capacity` reads a number, a number for each group, or
+a table of (`from`, `capacity`, `group`) rows, and `occupancy` uses it for
+percentages. No simulator has resources yet: `beds` reports demand for beds
+with unlimited supply. Next: the ED simulator, which cannot be written
+without it.
 
 Rule for results: a tool with resources reports both what was demanded and
 what was served, and the wait between them. A full hospital records fewer

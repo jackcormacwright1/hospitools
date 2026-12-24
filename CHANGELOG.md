@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.4.0 (not yet released)
+
+A proper kit: three new tools, help from inside the package, and two of the
+existing tools taken further. Nothing that 0.3.2 computed has changed.
+
+### Added
+
+- **`ht.help()` and `ht.demo(folder)`.** `help()` is a one-minute read: the
+  questions the package answers, the table you need to bring, and when it
+  will not work. `help("guide")` goes through every tool's inputs, outputs
+  and limits, and `help("beds")` through one. `demo` writes both guides,
+  three tutorial notebooks and two tables of synthetic example data into a
+  folder, and never overwrites anything. Both work from a terminal: `python -m hospitools` and
+  `python -m hospitools demo FOLDER`. The tutorials ship inside the package.
+- **`ht.spc`**: a process control chart (XmR) for a count or a measurement by
+  day, whole week or whole month, with the four standard signals, a baseline,
+  known change dates, and improvement or concern labelling.
+- **`ht.event_times`**: how long things take, using the rows that have not
+  finished as well as those that have (Kaplan-Meier), with medians, quartiles,
+  the share still waiting at chosen times, and ranges.
+- **`ht.queue`**: Erlang's formulas for waits, the share served within a
+  limit, and the servers needed for a target.
+- **`capacity=` and `full_at=` in `occupancy`**: percentages against the beds
+  there are, as one number, a number per group, or a schedule of beds opening
+  and closing; time above a threshold; a check for more patients than beds.
+- **`drivers=` in `forecast`**: outside numbers whose future values you
+  supply. Every method can use them. The result gives each driver's effect,
+  the future values used, and checks that the drivers helped in the backtest,
+  that their future values lie within the history, and that they can be told
+  apart. The package fetches nothing: where the values come from is yours to
+  decide.
+- A result that fails a check now says where to look when printed.
+
+### Changed
+
+- `dev/build_notebooks.py` builds every notebook; the example notebook is the
+  first tutorial, run and saved with its charts.
+- A test that was skipped on every run, by design, is now simply not
+  generated. The one remaining skip is the Prophet test when Prophet is not
+  installed.
+
 ## 0.3.2
 
 ### Fixed

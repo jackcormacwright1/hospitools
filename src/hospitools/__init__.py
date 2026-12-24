@@ -5,12 +5,16 @@ from hospitools.beds import beds
 from hospitools.charts import get_style, set_style
 from hospitools.compare import compare
 from hospitools.columns import ColumnError, check_interval, length_of_stay, resolve_columns
+from hospitools.event_times import event_times
 from hospitools.forecast import forecast
+from hospitools.guide import demo, help  # noqa: A004 - ht.help() is the name a user will try first
 from hospitools.occupancy import occupancy
+from hospitools.queueing import queue
 from hospitools.scenarios import Scenario
 from hospitools.results import Check, Result
+from hospitools.spc import spc
 
-__version__ = "0.3.2"
+__version__ = "0.4.0.dev0"
 
 __all__ = [
     "Check",
@@ -21,12 +25,17 @@ __all__ = [
     "beds",
     "check_interval",
     "compare",
+    "demo",
+    "event_times",
     "forecast",
     "get_style",
+    "help",
     "length_of_stay",
     "occupancy",
+    "queue",
     "resolve_columns",
     "set_style",
+    "spc",
     "synthetic",
     "__version__",
 ]

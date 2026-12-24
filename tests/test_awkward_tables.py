@@ -46,7 +46,17 @@ def run_compare(spells, hospital):
     return ht.compare(spells, outcome="age", group="ward_group", resamples=200)
 
 
-TOOLS = {"occupancy": run_occupancy, "beds": run_beds, "forecast": run_forecast, "compare": run_compare}
+def run_event_times(spells, hospital):
+    return ht.event_times(spells, start="admitted", end="discharged", group="ward_group", at=[7], period_end=hospital.end)
+
+
+def run_spc(spells, hospital):
+    return ht.spc(spells, when="admitted", freq="W", period_start=hospital.start, period_end=hospital.end)
+
+
+TOOLS = {"occupancy": run_occupancy, "beds": run_beds, "forecast": run_forecast, "compare": run_compare,
+         "event_times": run_event_times, "spc": run_spc}
+ONE_DATE_COLUMN = ("forecast", "spc")
 
 
 def as_text(spells, pattern):
@@ -117,11 +127,17 @@ REFUSED = {
 }
 
 
-@pytest.mark.parametrize("tool", ["occupancy", "beds", "forecast"])
-@pytest.mark.parametrize("problem", REFUSED)
+# a tool that reads one date column has no quarrel with a table whose two date columns disagree
+REFUSALS = [
+    (tool, problem)
+    for problem in REFUSED
+    for tool in ("occupancy", "beds", "forecast", "event_times", "spc")
+    if not (tool in ONE_DATE_COLUMN and problem == "one date column with a time zone, one without")
+]
+
+
+@pytest.mark.parametrize("tool, problem", REFUSALS)
 def test_unusable_tables_are_refused_by_name(hospital, tool, problem):
-    if tool == "forecast" and problem == "one date column with a time zone, one without":
-        pytest.skip("forecast reads one date column")
     change, message = REFUSED[problem]
     with pytest.raises((ht.ColumnError, ValueError), match=message):
         TOOLS[tool](change(hospital.spells), hospital)

@@ -645,9 +645,12 @@ def test_arguments_given_by_position_still_mean_what_they_meant(hospital):
 @pytest.mark.parametrize(
     "tool, order",
     [
-        (ht.occupancy, ["table", "start", "end", "group", "freq", "period_start"]),
+        (ht.occupancy, ["table", "start", "end", "group", "freq", "period_start", "capacity", "full_at"]),
+        (ht.spc, ["table", "when", "value", "how", "freq", "baseline", "changes", "better", "run", "name", "period_start", "period_end"]),
+        (ht.event_times, ["table", "start", "end", "group", "unit", "at", "level", "period_end"]),
+        (ht.queue, ["arrivals", "service", "servers", "within", "target"]),
         (ht.forecast, ["table", "when", "value", "how", "freq", "horizon", "level", "methods", "holidays", "under_cost",
-                       "name", "period_start", "period_end"]),
+                       "name", "period_start", "period_end", "drivers", "drivers_when"]),
         (ht.beds, ["table", "start", "end", "group", "split", "horizon", "start_from", "cover", "scenarios", "refits",
                    "runs", "seed", "period_start", "period_end", "target_saving"]),
         (ht.compare, ["table", "outcome", "group", "reference", "adjust", "level", "resamples", "seed"]),

@@ -3,13 +3,31 @@
 Analysis and simulation tools for hospital operations, in Python.
 
 Give it your own table, say which columns to use, and get an answer with its
-assumptions and checks attached. Four tools so far: bed occupancy, forecasting,
-a bed simulator and group comparison.
+assumptions and checks attached. Seven tools so far: bed occupancy, forecasting,
+a bed simulator, group comparison, control charts, time-to-event summaries and
+queueing formulas.
 
-**Status: alpha (0.3).** The tools work and are tested against a synthetic
+**Status: alpha (0.4).** The tools work and are tested against a synthetic
 hospital whose true numbers are known. The interface may still change.
 
 A worked tour is in [examples/first_look.ipynb](examples/first_look.ipynb).
+Once installed, the package can show you round itself:
+
+```python
+import hospitools as ht
+
+ht.help()                      # one minute: what it answers, what table you need, when it will not work
+ht.help("guide")               # each tool in detail; ht.help("beds") for one
+ht.demo("hospitools-demo")     # writes both guides, three tutorial notebooks and example data into a new folder
+```
+
+or, from a terminal, `python -m hospitools` and `python -m hospitools demo hospitools-demo`.
+
+**Deciding whether it is for you?** Read
+[START_HERE.md](src/hospitools/tutorials/START_HERE.md): the questions it
+answers, the table you need to bring, and when it will not work. Then
+[GUIDE.md](src/hospitools/tutorials/GUIDE.md) for each tool's inputs, outputs
+and limits.
 
 ## Quick start
 
@@ -40,6 +58,22 @@ same way.
 | `ht.forecast` | How many admissions, attendances or referrals should we expect next? |
 | `ht.beds` | How many beds do we need, and what would change that? |
 | `ht.compare` | Is this group different from that one, and by how much? |
+| `ht.spc` | Has anything really changed, or is this ordinary variation? |
+| `ht.event_times` | How long does it take, counting the ones not finished yet? |
+| `ht.queue` | What does queueing theory say about waits and the servers needed? |
+
+### Occupancy against the beds there are
+
+```python
+result = ht.occupancy(hospital.spells, period_start=hospital.start, capacity=560, full_at=0.92)
+result.headline["share of counts above 92%"]
+```
+
+`capacity` is one number, a number for each group (`{"Medical": 120, ...}`), or
+a table with `from` dates for beds that open and close. The result adds the
+percentage occupied, how much of the time occupancy was above `full_at`, the
+longest run above it, and a check that fails if more patients were counted
+than there were beds.
 
 ### Forecasting
 
@@ -89,6 +123,37 @@ uses one without a contest.
 If running short costs more than having spare, say so. With `under_cost=3`
 (one too few is three times as bad as one too many) methods are judged on that
 cost, and the output gains a `plan` column: the figure to plan to.
+
+#### Outside drivers
+
+A forecast can use outside numbers that move the series, when you can supply
+their future values: a temperature forecast, a planned number of clinics.
+
+```python
+# one row per day with a date column and one column per driver,
+# covering the whole history and every day of the forecast
+result = ht.forecast(attendances, when="arrived", horizon=14, drivers=weather, drivers_when="date")
+result.details["drivers"]              # what each driver adds per unit, and whether it helped
+result.details["driver values used"]   # the future values the forecast rests on
+```
+
+- The forecast is for the future values you gave, so changing them answers
+  "what would we expect if...". If those values are themselves forecasts, their
+  uncertainty is not in the interval.
+- A driver has to earn its place: a check compares the backtest with and
+  without the drivers, and fails if they did not help by a clear margin.
+- Other checks fail when future values go beyond anything in the history, and
+  when two drivers move together too closely to be told apart.
+- **An effect is what has gone with a driver, not what changing it would
+  cause.** That is a fair guide for weather. It is not for anything the
+  hospital sets in response to demand, such as staffing: more staff are
+  rostered when more patients are expected. Questions about what an
+  intervention would do belong to a simulator.
+
+hospitools does not fetch data. Where the driver values come from is up to
+you. For weather, [Open-Meteo](https://open-meteo.com/) provides past weather
+and forecasts in one format; its free service is for non-commercial use and
+its data need attribution, so check its terms for your own use.
 
 ### Beds
 
@@ -155,6 +220,53 @@ of stay. Yes/no columns are compared as shares. `adjust=["age",
 "admission_method"]` gives both groups the same mix of patients first, which
 removes much of a difference that is only casemix. It cannot remove all of it:
 numbers are adjusted in five bands, and only for the columns you list.
+
+### Has anything really changed?
+
+```python
+result = ht.spc(falls, when="fell_at", freq="W", better="lower")
+result.plot()
+```
+
+`spc` draws an XmR control chart: the average, limits at 2.66 times the average
+gap between neighbouring points, and four standard signals (a point outside the
+limits, a shift, a trend, two of three close to a limit). It counts rows or
+takes a value column, by day, whole week or whole month.
+
+- `baseline=20` sets the limits from the first 20 points and judges the rest
+  against them. `changes=["2026-04-01"]` gives each side of a known change its
+  own average and limits.
+- `better="lower"` or `"higher"` labels each signal an improvement or a concern.
+- Checks fail when the limits rest on too few points, when daily points carry
+  a weekly pattern, when counts are too small for this kind of chart, and when
+  neighbouring points are too alike (a number that drifts, such as a waiting
+  list size, needs a different chart).
+
+### How long does it take?
+
+```python
+result = ht.event_times(referrals, start="referred", end="first_seen", group="specialty",
+                        unit="weeks", at=[18, 52], period_end="2026-12-01")
+result.details["summary"]      # median, quartiles and the share waiting longer than 18 and 52 weeks
+```
+
+The usual shortcut is to drop the rows with no end and average the rest. That
+is too short, because the ones still waiting are mostly the long ones.
+`event_times` uses every row (the Kaplan-Meier method), gives ranges, and says
+so when fewer than half have finished and no median can honestly be given.
+
+### What does queueing theory say?
+
+```python
+ht.queue(arrivals=6, service=1/3, servers=3, within=0.25, target=0.9)   # per hour, hours
+ht.queue(arrivals=40, service=4.2, target=0.95)                          # per day, days: how many beds?
+```
+
+Erlang's formulas: the chance of waiting, the mean wait, the share served
+within a limit, the chance of being turned away where nobody can wait, and the
+fewest servers that meet a target. It assumes a steady arrival rate, which is
+rarely true of a hospital, and says so. Use it for a first answer and as a
+check on anything more elaborate.
 
 ## Charts
 
@@ -231,7 +343,7 @@ Nothing in it is real patient data.
 ## Planned
 
 Simulators for the emergency department, theatre sessions, waiting lists and
-clinics, and analysers for time-to-event and association. The plans are in
+clinics, and an analyser for association. The plans are in
 [dev/](dev/README.md), and changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Install
