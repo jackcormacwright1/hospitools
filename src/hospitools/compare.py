@@ -56,6 +56,31 @@ def _bootstrap(a: np.ndarray, b: np.ndarray, statistic, resamples: int, level: f
     return float(low), float(high)
 
 
+def _bands(values: pd.Series) -> tuple[pd.Series, str]:
+    """Cut a number into about five bands of equal size, giving any value that fills a whole band one to itself.
+
+    Counts with many zeros (previous admissions, cancellations) are the case that matters. Fifths of such a column
+    all fall on zero, and cutting at them leaves one band holding everybody, which adjusts for nothing. So a value
+    held by a fifth of the rows or more is a band of its own, and the rest are cut into what bands remain.
+    """
+    share = values.value_counts(normalize=True)
+    own = sorted(share[share >= 0.2].index)
+    labels = pd.Series(index=values.index, dtype=object)
+    for value in own:
+        labels[values == value] = f"{value:g}"
+    rest = values[~values.isin(own)]
+    described = [f"{value:g}" for value in own]
+    if len(rest):
+        if rest.nunique() > 1:
+            cut = pd.qcut(rest, max(5 - len(own), 1), duplicates="drop")
+            labels[rest.index] = cut.astype(str)
+            described += [f"{band.left:g} to {band.right:g}" for band in cut.cat.categories]
+        else:
+            labels[rest.index] = f"{rest.iloc[0]:g}"
+            described.append(f"{rest.iloc[0]:g}")
+    return labels, ", ".join(described)
+
+
 def _strata(data: pd.DataFrame, adjust: list[str]) -> tuple[pd.Series, dict]:
     """One label per row from the adjustment columns, and the bands any number was cut into.
 
@@ -67,8 +92,7 @@ def _strata(data: pd.DataFrame, adjust: list[str]) -> tuple[pd.Series, dict]:
     for column in adjust:
         values = data[column]
         if pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values) and values.nunique() > 8:
-            values = pd.qcut(values, 5, duplicates="drop")
-            bands[column] = ", ".join(f"{band.left:g} to {band.right:g}" for band in values.cat.categories)
+            values, bands[column] = _bands(values)
         parts.append(values.astype(str))
     return (parts[0].str.cat(parts[1:], sep=" | ") if len(parts) > 1 else parts[0]), bands
 
@@ -348,6 +372,18 @@ def compare(
                 "most rows have a counterpart to be adjusted against",
                 worst >= 0.8,
                 f"{worst:.0%} of rows are in a stratum that both groups share" + ("; the groups overlap too little for adjustment to be trusted" if worst < 0.8 else ""),
+            )
+        )
+    if band_rows:
+        one_band = sorted({f"{row['adjusted for']} ({row['group']} against {row['reference']})" for row in band_rows if ", " not in row["bands"]})
+        checks.append(
+            Check(
+                "each number adjusted for is split into bands",
+                not one_band,
+                "every number adjusted for falls into at least two bands (.details['adjustment bands'])"
+                if not one_band
+                else "all in one band: " + "; ".join(one_band) + ". A single band adjusts for nothing, so the adjusted figure is the "
+                "unadjusted one under another name. Pass the column as text to adjust for each value separately",
             )
         )
     copied = copied_rows_check(table, 2 + len(adjust))
