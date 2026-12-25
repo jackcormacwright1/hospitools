@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.2 (not yet released)
+## 0.5.2
 
 Four faults found in review of 0.5.1. Each has the reviewer's test, as given,
 in `tests/test_review_051.py`.

@@ -149,7 +149,7 @@ Left out of `ed` on purpose, in rough order of how much they matter:
 
 Six faults from review of 0.5.0, and two from a late review of 0.4.3: see the changelog.
 
-## 0.5.2: review fixes (built, not yet released)
+## 0.5.2: review fixes (released)
 
 Four faults from review of 0.5.1: see the changelog.
 
