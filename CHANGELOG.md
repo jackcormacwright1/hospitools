@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.5.3 (not yet released)
+
+One fault found in review of 0.5.2, with the reviewer's tests, as given, in
+`tests/test_review_052.py`, and one improvement.
+
+### Fixed
+
+- **`ed`: whether a reshuffled copy could keep up was judged on the original
+  mix of streams.** The copy's arrivals were used with the original table's
+  shares and minutes. A copy with more of a slow stream has more work to do
+  from the same number of patients; it was passed as able to cope, and its
+  runaway queue went into the range. In the reviewer's case the top of a
+  range for extra waiting fell from 717 minutes to 76 once the 32 overloaded
+  copies in 100 were counted as such, and the check that reports them now
+  fails as it should. The same fault let through baseline copies that could
+  not keep up where streams take different amounts of clinician time.
+
+### Changed
+
+- **`ed`: the middle row of the sensitivity tables is the main answer.**
+  `.details["if the minutes were different"]` and
+  `.details["if the headcount were different"]` used shorter simulations, so
+  the row for "no change" differed a little from the main result (10.1
+  minutes against 11.6 in the reviewer's example). The other rows are now
+  simulated for as long as the main run, so the three can be set side by
+  side.
+
+### Not changed
+
+Every other result is the same as in 0.5.2.
+
 ## 0.5.2
 
 Four faults found in review of 0.5.1. Each has the reviewer's test, as given,

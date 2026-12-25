@@ -760,9 +760,17 @@ def ed(
     each = float(mix @ model.minutes)  # clinician minutes an average patient takes (with seen: 60, and the pace carries the rest)
 
     def keeps_up(scenario: Scenario, factor: float = 1.0, other: _Model | None = None) -> bool:
-        """Whether, on average, fewer patients arrive than the clinicians on duty can see. Without that the queue never settles."""
-        arriving = (other or model).rate.mean() * float((mix * _multipliers(scenario, streams)) @ model.minutes) / each
-        return bool(arriving < 0.97 * _can_see(other or model, scenario, each * factor))
+        """Whether, on average, fewer patients arrive than the clinicians on duty can see. Without that the queue never settles.
+
+        Everything comes from the model being asked about: its arrivals, its mix of streams and its minutes. A
+        reshuffled copy with more of a slow stream than the original has more work to do from the same number of
+        patients, and may not keep up where the original does.
+        """
+        asked_of = other or model
+        mix_there = np.bincount(np.concatenate(asked_of.pool_stream), minlength=len(streams)) / sum(len(pool) for pool in asked_of.pool_stream)
+        each_there = float(mix_there @ asked_of.minutes)
+        arriving = asked_of.rate.mean() * float((mix_there * _multipliers(scenario, streams)) @ asked_of.minutes) / each_there
+        return bool(arriving < 0.97 * _can_see(asked_of, scenario, each_there * factor))
 
     if not keeps_up(BASELINE):
         raise ColumnError(
@@ -925,15 +933,17 @@ def ed(
         for factor in (0.8, 1.0, 1.2):
             other = None
             if learned:
-                other = learn(data, days, headcount=factor, steps=5) if factor != 1.0 else model
+                other = learn(data, days, headcount=factor, steps=5, over=weeks) if factor != 1.0 else model
                 able = [s for s in scenarios if keeps_up(s, other=other)] if keeps_up(BASELINE, other=other) else []
             else:
                 # with a fifth more minutes the clinicians may not keep up at all, and then there is no steady answer to give
                 able = [s for s in scenarios if keeps_up(s, factor)] if keeps_up(BASELINE, factor) else []
             m = None
-            if able:
+            if factor == 1.0:
+                m = measured  # the middle row is the main answer itself, not a second, shorter run of the same thing
+            elif able:
                 other = other or _fit(data, begin, days, streams, per_patient * factor, rota, code)
-                _, m, _ = _all(other, able, target, short, seed)
+                _, m, _ = _all(other, able, target, weeks, seed)  # as long as the main run, so the rows can be set side by side
             for s in scenarios:
                 row = {"clinicians multiplied by" if learned else "minutes multiplied by": factor, "scenario": s.name}
                 if s in able:
