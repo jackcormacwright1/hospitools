@@ -48,7 +48,7 @@ Each item says what is wrong or missing, why it matters, and what to do.
 
 | Item | Why it matters | What to do |
 |---|---|---|
-| No surges | `beds` fits surges but the hospital has none to recover | Add an optional wandering multiplier to the truth, off by default |
+| ~~No surges~~ | Done in 0.6.0: `make_hospital(noise=)` adds wandering demand, outbreaks and a step, all recorded in the truth | |
 | No flags | Scenario tests invent their own columns | Add `sdec_eligible`, `ready_date` and similar columns with known shares |
 | No theatres, outpatients or waiting list | Needed before those tools can be tested | Add each table when its tool is built, driven by the same truth dictionary |
 | No ward moves | Needed for ward-level occupancy | Optional ward-stay table |

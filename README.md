@@ -3,11 +3,13 @@
 Analysis and simulation tools for hospital operations, in Python.
 
 Give it your own table, say which columns to use, and get an answer with its
-assumptions and checks attached. Eight tools so far: bed occupancy, forecasting,
-a bed simulator, group comparison, control charts, time-to-event summaries,
-queueing formulas and an emergency department simulator.
+assumptions and checks attached. Eleven tools so far: bed occupancy,
+forecasting, a bed simulator, group comparison, control charts, time-to-event
+summaries, queueing formulas, an emergency department simulator, the effect of
+a change, the chance of meeting a target, and a report on whether a table is
+fit to use.
 
-**Status: alpha (0.5).** The tools work and are tested against a synthetic
+**Status: alpha (0.6).** The tools work and are tested against a synthetic
 hospital whose true numbers are known. The interface may still change.
 
 A worked tour is in [examples/first_look.ipynb](examples/first_look.ipynb).
@@ -18,7 +20,7 @@ import hospitools as ht
 
 ht.help()                      # one minute: what it answers, what table you need, when it will not work
 ht.help("guide")               # each tool in detail; ht.help("beds") for one
-ht.demo("hospitools-demo")     # writes both guides, three tutorial notebooks and example data into a new folder
+ht.demo("hospitools-demo")     # writes both guides, five tutorial notebooks and example data into a new folder
 ```
 
 or, from a terminal, `python -m hospitools` and `python -m hospitools demo hospitools-demo`.
@@ -62,6 +64,9 @@ same way.
 | `ht.event_times` | How long does it take, counting the ones not finished yet? |
 | `ht.queue` | What does queueing theory say about waits and the servers needed? |
 | `ht.ed` | What would a change in staffing or demand do to time in the emergency department? |
+| `ht.impact` | Did the change work, or would the number have moved anyway? |
+| `ht.trajectory` | Will we hit the target by the date, and what would it take? |
+| `ht.data_quality` | Is this table fit to use? |
 
 ### Occupancy against the beds there are
 
@@ -350,6 +355,56 @@ a new clinician is taken to work at the same rate as those already there.
 queue, simulated by different code, so the simulator is tested against the
 true effect of a change in staffing.
 
+### Did the change work?
+
+```python
+two_years = ht.synthetic.make_hospital(seed=1, days=730)
+result = ht.impact(two_years.ed_attendances, when="arrived", change="2026-11-02", period_end=two_years.end)
+result.headline["difference per week"], result.headline["difference range"]
+result.details["placebo tests"]      # the same sum at earlier dates, where the answer should be nothing
+```
+
+One model is fitted to the whole series: its weekly pattern, its season, a
+trend where there are two years to show one, and a single step at the date.
+The step is the answer. The level is also allowed to wander, by an amount
+learned from the data, so a series that drifts of its own accord (a list size,
+a slowly shifting demand) gets the wide range it deserves and is not read as a
+change. `drivers=` takes a comparator the change did not reach, such as the
+same measure at another site. The difference is everything that was different
+after the date; nothing can separate two things that began together.
+
+### Will we hit the target?
+
+```python
+seen = hospital.ed_attendances.assign(in_time=lambda t: (t["departed"] - t["arrived"]).dt.total_seconds() <= 4 * 3600)
+result = ht.trajectory(seen, when="arrived", value="in_time", how="mean", window=4,
+                       target=0.56, by="2026-06-14", direction="at least", period_end=hospital.end)
+result.headline["chance of meeting the target"]
+result.headline["change needed per week"]
+```
+
+The series is forecast to the date. How sure that forecast is comes from
+forecasts of the same length made from earlier dates and compared with what
+then happened, so the chance is as cautious as the history warrants. Beside it:
+the gap from the recent level, the change needed each week, and the biggest
+move of that kind the history has shown over the same length of time. The
+forecast is the present course. It is not the chance of success if a plan is
+delivered.
+
+### Is this table fit to use?
+
+```python
+report = ht.data_quality(hospital.spells, start="admitted", end="discharged", id="spell_id",
+                         group="ward_group", period_end=hospital.end)
+report.to_frame()      # one row per check: passed, rows affected, what it would do to an answer
+```
+
+Each tool stops at the first thing it cannot work with, so a table with five
+faults is met one refusal at a time. This looks for all of them at once and
+refuses nothing: unreadable dates, ends before starts, ends never recorded,
+dates with no time mixed in with real times, copied rows, one person in two
+places at once, thin weeks, and a group spelt two ways or renamed part-way.
+
 ## Charts
 
 Every result draws its own chart with `result.plot()`.
@@ -422,10 +477,25 @@ parameters:
 Because the truth is known, each tool is tested by checking that it recovers it.
 Nothing in it is real patient data.
 
+By default the hospital is tidy: demand follows its pattern with nothing but
+chance on top, and every row is recorded properly. Two options make it less
+so, for seeing how a tool copes and for practice on something closer to a real
+extract:
+
+```python
+rough = ht.synthetic.make_hospital(seed=1, noise=0.5)    # demand wanders, two outbreaks, one step in the level
+untidy = ht.synthetic.make_hospital(seed=1, mess=0.5)    # copied rows, lost discharges, a ward renamed, a thin week
+rough.truth["noise"]       # what was added, day by day
+untidy.faults              # what was planted, and in how many rows
+```
+
+Leave both at 0 to test whether a tool finds the right answer: only then is
+the right answer known.
+
 ## Planned
 
-Simulators for theatre sessions, waiting lists and clinics, and an analyser
-for association. The plans are in
+Waiting lists next, then theatre sessions and clinics, then a written report
+from any result and a local app for people who do not use Python. The plans are in
 [dev/](dev/README.md), and changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Install

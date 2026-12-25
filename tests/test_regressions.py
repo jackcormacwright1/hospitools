@@ -657,6 +657,11 @@ def test_arguments_given_by_position_still_mean_what_they_meant(hospital):
         (ht.beds, ["table", "start", "end", "group", "split", "horizon", "start_from", "cover", "scenarios", "refits",
                    "runs", "seed", "period_start", "period_end", "target_saving", "daytime"]),
         (ht.compare, ["table", "outcome", "group", "reference", "adjust", "level", "resamples", "seed"]),
+        (ht.impact, ["table", "when", "change", "value", "how", "freq", "level", "settle", "holidays", "name", "period_start",
+                     "period_end", "drivers", "drivers_when"]),
+        (ht.trajectory, ["table", "when", "target", "by", "direction", "value", "how", "freq", "window", "level", "methods",
+                         "holidays", "name", "period_start", "period_end", "drivers", "drivers_when"]),
+        (ht.data_quality, ["table", "start", "end", "id", "person", "group", "value", "period_start", "period_end"]),
     ],
 )
 def test_a_new_argument_only_ever_goes_at_the_end(tool, order):

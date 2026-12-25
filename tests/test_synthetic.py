@@ -133,3 +133,59 @@ def test_bad_arguments():
         ht.synthetic.make_hospital(scale=0)
     with pytest.raises(ValueError):
         ht.synthetic.make_hospital(run_in_days=-1)
+
+
+# ---- noise and mess: a less regular hospital, and less tidy recording --------------------------
+
+
+def test_noise_and_mess_are_off_unless_asked_for():
+    plain = ht.synthetic.make_hospital(seed=4, days=150, scale=0.2)
+    same = ht.synthetic.make_hospital(seed=4, days=150, scale=0.2, noise=0.0, mess=0.0)
+    pd.testing.assert_frame_equal(plain.spells, same.spells)
+    pd.testing.assert_frame_equal(plain.ed_attendances, same.ed_attendances)
+    assert plain.faults.empty and "noise" not in plain.truth and "mess" not in plain.truth
+    # the tidy hospital is the one every other test's true answer rests on: it must never move
+    assert (len(plain.spells), len(plain.ed_attendances)) == (len(same.spells), len(same.ed_attendances))
+
+
+def test_noise_makes_demand_less_regular_and_records_what_it_added():
+    plain = ht.synthetic.make_hospital(seed=4, days=365, scale=0.3)
+    rough = ht.synthetic.make_hospital(seed=4, days=365, scale=0.3, noise=1.0)
+    again = ht.synthetic.make_hospital(seed=4, days=365, scale=0.3, noise=1.0)
+    pd.testing.assert_frame_equal(rough.spells, again.spells)
+
+    def weekly_spread(hospital):
+        counts = hospital.ed_attendances.set_index("arrived").resample("W").size().iloc[1:-1]
+        return counts.std() / counts.mean()
+
+    assert weekly_spread(rough) > 1.5 * weekly_spread(plain)
+    added = rough.truth["noise"]
+    assert added["level"] == 1.0 and len(added["outbreaks"]) == 2 and rough.start < added["step"]["date"] < rough.end
+    daily = added["daily"]
+    assert list(daily.columns) == ["date", "demand multiplier", "stay multiplier"] and daily["stay multiplier"].max() == pytest.approx(1.3)
+    # the tools still run on it
+    assert ht.occupancy(rough.spells, period_start=rough.start).ok
+    half = ht.synthetic.make_hospital(seed=4, days=365, scale=0.3, noise=0.5)
+    assert weekly_spread(plain) < weekly_spread(half) < weekly_spread(rough)
+
+
+def test_mess_plants_faults_and_lists_them():
+    plain = ht.synthetic.make_hospital(seed=4, days=200, scale=0.3)
+    untidy = ht.synthetic.make_hospital(seed=4, days=200, scale=0.3, mess=1.0)
+    faults = untidy.faults
+    assert list(faults.columns) == ["table", "fault", "rows"] and (faults["rows"] > 0).all()
+    assert set(faults["table"]) == {"spells", "ed_attendances"} and len(faults) == 7
+    copied = faults.set_index(["table", "fault"])["rows"]
+    assert len(untidy.spells) == len(plain.spells) + copied["spells", "row copied"]
+    assert set(untidy.spells["ward_group"]) == {"Medical", "medical ", "Surgical", "Elderly care", "Care of the elderly"}
+    assert not (untidy.spells["discharged"] < untidy.spells["admitted"]).any()  # untidy, never impossible
+    assert untidy.truth["mess"] == 1.0
+    light = ht.synthetic.make_hospital(seed=4, days=200, scale=0.3, mess=0.1)
+    assert (light.faults["rows"] > 0).all() and light.faults["rows"].iloc[1] < faults["rows"].iloc[1]
+
+
+@pytest.mark.parametrize("argument", ["noise", "mess"])
+@pytest.mark.parametrize("value", [-0.1, 1.5, "a lot", True, None])
+def test_noise_and_mess_must_be_between_nought_and_one(argument, value):
+    with pytest.raises(ValueError, match=f"{argument} must be a number from 0 to 1"):
+        ht.synthetic.make_hospital(seed=1, days=30, scale=0.1, **{argument: value})
