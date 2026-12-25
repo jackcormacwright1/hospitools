@@ -153,7 +153,7 @@ Six faults from review of 0.5.0, and two from a late review of 0.4.3: see the ch
 
 Four faults from review of 0.5.1: see the changelog.
 
-## 0.5.3: review fix (built, not yet released)
+## 0.5.3: review fix (released)
 
 The mix of streams in each reshuffled copy: see the changelog. The reviewer's advice after it: `ed` has gone as far as
 synthetic data can take it, and the next confidence comes from real data. Move on to 0.6.0.
