@@ -395,6 +395,7 @@ class _Rest:
     sigma: np.ndarray
     none_left: list[str]  # streams where waiting and the clinician already take longer than people were there for
     after: list | None = None  # where first-seen times are known: each stream's recorded hours from first seen to leaving
+    borrowed: tuple = ()  # streams with too few finished attendances of their own, given the whole department's times
 
     def hours(self, run: _Run) -> np.ndarray:
         return np.where(np.isfinite(self.mu[run.stream]), np.exp(self.mu[run.stream] + self.sigma[run.stream] * run.rest), 0.0)
@@ -419,11 +420,17 @@ def _calibrate(model: _Model, baseline: _Run) -> _Rest:
     mu, sigma, none_left = np.full(len(model.streams), -np.inf), np.zeros(len(model.streams)), []
     if model.after is not None:
         return _Rest(mu, sigma, none_left, model.after)
+    borrowed = []
     for k, name in enumerate(model.streams):
         there = model.seen_hours[name]
         queue = (baseline.wait + baseline.takes)[inside & (baseline.stream == k)]
-        if len(there) < 2 or len(queue) < 2:
+        if len(queue) < 2:
             continue
+        if len(there) < _MIN_SEEN_IN_STREAM:
+            # too few of this stream's patients have a leaving time to say how long they stay. It is given the whole
+            # department's times, and a check says so: without this its patients would leave the moment the clinician was done.
+            there = model.seen_hours[ALL]
+            borrowed.append(name)
         mean = float(there.mean() - queue.mean())
         if mean <= 0:
             none_left.append(name)
@@ -431,7 +438,7 @@ def _calibrate(model: _Model, baseline: _Run) -> _Rest:
         variance = max(float(there.var() - queue.var()), (0.1 * mean) ** 2)
         sigma[k] = np.sqrt(np.log1p(variance / mean**2))
         mu[k] = np.log(mean) - sigma[k] ** 2 / 2
-    return _Rest(mu, sigma, none_left)
+    return _Rest(mu, sigma, none_left, borrowed=tuple(borrowed))
 
 
 def _measure(model: _Model, run: _Run, rest: _Rest, target: float, weeks: int) -> dict:
@@ -786,6 +793,7 @@ def ed(
 
     # ---- ranges: the whole thing again on reshuffled copies of the data ------------------------------
     usable, refit_figures, refit_changes = 0, [], {s.name: [] for s in scenarios}
+    never_settles, too_few = {s.name: 0 for s in scenarios}, {s.name: 0 for s in scenarios}
     blocks = days // 7
     if refits and blocks >= 4:
         # whole weeks only: days left over at the end belong to no week and are not reshuffled
@@ -807,14 +815,26 @@ def ed(
             drawn = [asked[s.name].settled([seed, 37, b]) for s in scenarios]
             try:
                 again = learn(copy, 7 * blocks, steps=5)
-                if not all(keeps_up(s, other=again) for s in [BASELINE] + drawn):
-                    continue  # this copy's department cannot keep up, so it has no steady answer to add
-                _, m, r = _all(again, drawn, target, short, seed)
+                if not keeps_up(BASELINE, other=again):
+                    continue  # this copy's department cannot keep up as it is, so it has no steady answer to add
+                # Each scenario stands or falls on its own in each copy. A copy in which one scenario swamps the
+                # department still counts for the baseline and for every other scenario: dropping it for all of them
+                # would quietly remove the busiest copies and make everything look steadier than it is.
+                mix_here = np.bincount(np.concatenate(again.pool_stream), minlength=len(streams)) / max(len(copy), 1)
+                able = []
+                for s in drawn:
+                    if again.rate.sum() * short * float(mix_here @ _multipliers(s, streams)) < 50:
+                        too_few[s.name] += 1  # the patients this scenario leaves are not in this copy
+                    elif not keeps_up(s, other=again):
+                        never_settles[s.name] += 1
+                    else:
+                        able.append(s)
+                _, m, r = _all(again, able, target, short, seed)
             except ColumnError:
                 continue
             usable += 1
             refit_figures.append(m["baseline"]["figures"])
-            for s in drawn:
+            for s in able:
                 refit_changes[s.name].append({f: m[s.name]["figures"][f] - m["baseline"]["figures"][f] for f in _FIGURES})
     have_ranges = usable >= max(_MIN_REFITS, (refits + 1) // 2) and refits > 0
 
@@ -863,8 +883,13 @@ def ed(
             for f in _FIGURES:
                 row[f"change in {f}"] = m["figures"][f] - figures[f]
                 if have_ranges:
-                    low, high = span([c[f] for c in refit_changes[name]])
+                    enough = len(refit_changes[name]) >= _MIN_REFITS
+                    low, high = span([c[f] for c in refit_changes[name]]) if enough else (np.nan, np.nan)
                     row[f"change in {f} low"], row[f"change in {f} high"] = low, high
+            if have_ranges:
+                row["refits its range comes from"] = len(refit_changes[name])
+                row["refits where the queue never settles"] = never_settles[name]
+                row["refits with too few arrivals to measure"] = too_few[name]
         rows.append(row)
     compared = pd.DataFrame(rows).rename(columns=lambda c: c.replace("share within target", within).replace("most in department", "most in the department at once"))
     details["compared"] = compared
@@ -1062,6 +1087,16 @@ def ed(
     swing_model, swing_seen = float(np.ptp(wait_by_hour)), float(seen_by_hour.max() - seen_by_hour.min())
     together = float(np.corrcoef(wait_by_hour, seen_by_hour.fillna(seen_by_hour.mean()))[0, 1]) if swing_model > 0 and swing_seen > 0 else 0.0
     visible = swing_model <= 0.25 or (swing_model <= 1.5 * swing_seen + 0.25 and together >= 0.3)
+    if rest.borrowed:
+        classic.append(
+            Check(
+                "every group has finished attendances of its own",
+                False,
+                f"fewer than {_MIN_SEEN_IN_STREAM} rows in " + ", ".join(map(repr, sorted(rest.borrowed))) + f" have a value in {end!r}, so nothing says how "
+                "long those patients stay. They are given the whole department's times, which may not be like theirs, and their "
+                "simulated figures cannot be set beside any of their own. Simulate them separately once they have leaving times, or leave them out",
+            )
+        )
     classic.append(
         Check(
             "the waits the model has can be seen in your table",
@@ -1192,6 +1227,20 @@ def ed(
                 f"{usable} of {refits} reshuffled copies of the data could be used" + ("" if have_ranges else ": no ranges are given"),
             )
         )
+        for scenario in scenarios if have_ranges else []:
+            lost, swamped = never_settles[scenario.name] + too_few[scenario.name], never_settles[scenario.name]
+            if lost:
+                checks.append(
+                    Check(
+                        f"the range for {scenario.name!r} covers every reshuffled copy",
+                        lost <= 0.05 * usable,
+                        (f"in {swamped} of {usable} copies ({swamped / usable:.0%}) more work arrives under this scenario than the clinicians can do, and the queue never settles. "
+                         "Its range comes from the other copies only, so it shows what happens when the department copes, and "
+                         "the chance that it does not cope is that share. The baseline's range uses every copy. " if swamped else "")
+                        + (f"In {too_few[scenario.name]} of {usable} copies the patients this scenario leaves are too few to measure a wait from, "
+                           "because they come from weeks that copy does not contain." if too_few[scenario.name] else ""),
+                    )
+                )
         if have_ranges:
             low, high = span([f["share within target"] for f in refit_figures])
             inside_range = low - 0.02 <= simulated_share <= high + 0.02

@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.5.0 is on PyPI. 0.5.1 is built and waiting to
+Status at the time of writing: 0.5.1 is on PyPI. 0.5.2 is built and waiting to
 be released.
 
 Two rules shape everything below.
@@ -148,6 +148,10 @@ Left out of `ed` on purpose, in rough order of how much they matter:
 ## 0.5.1: review fixes (released)
 
 Six faults from review of 0.5.0, and two from a late review of 0.4.3: see the changelog.
+
+## 0.5.2: review fixes (built, not yet released)
+
+Four faults from review of 0.5.1: see the changelog.
 
 ## After 0.5.0, from review: what `ed` needs before it grows
 

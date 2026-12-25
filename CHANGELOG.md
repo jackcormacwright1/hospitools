@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.5.2 (not yet released)
+
+Four faults found in review of 0.5.1. Each has the reviewer's test, as given,
+in `tests/test_review_051.py`.
+
+### Fixed
+
+- **`compare(adjust=...)`: a count with many zeros was adjusted for in one
+  band, which adjusts for nothing.** With 85% of patients at zero previous
+  visits, every fifth fell on zero and the bands collapsed. Two sites with
+  identical stays at every count came out 0.8 days apart, "adjusted", with
+  every check passing. A value held by a fifth of the rows or more is now a
+  band of its own, and the rest are cut into the bands that remain. A new
+  check fails if a number still ends up in a single band.
+- **`ed`: adding a scenario changed the baseline's range.** A reshuffled
+  copy in which any scenario swamped the department was dropped for every
+  scenario and for the baseline, which removed the busiest copies. Each
+  scenario now stands or falls on its own in each copy; the baseline uses
+  every copy it can. `.details["compared"]` says how many copies each range
+  comes from and in how many the queue never settles, and a check fails for
+  a scenario that loses more than one copy in twenty.
+- **`ed` without `seen=`: a stream with no finished attendances was given no
+  time after the clinician.** It now borrows the whole department's times,
+  and a check fails and names it.
+- **`ed`: a reshuffled copy that happened to leave out the only stream a
+  scenario keeps raised `IndexError`.** That scenario is left out of that
+  copy and counted.
+
+### Changed
+
+- Adjusted differences from `compare` change where a number adjusted for
+  has one value on a fifth of the rows or more.
+- Ranges from `ed` change where a scenario swamps the department in some
+  reshuffled copies. They were too narrow before.
+
+### Not changed
+
+Every other result is the same as in 0.5.1.
+
 ## 0.5.1
 
 Six faults found in review of 0.5.0, and two from a review of 0.4.3 that
