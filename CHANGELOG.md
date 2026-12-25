@@ -1,5 +1,58 @@
 # Changelog
 
+## 0.6.0 (not yet released)
+
+Three tools for questions an analyst is asked every month, and a less tidy
+synthetic hospital to try them on. Nothing that existed has changed: every
+seeded result from 0.5.3 is the same.
+
+### Added
+
+- **`ht.impact`: did the change work?** Give a date, and it measures the level
+  after it against what would have been expected. One model is fitted to the
+  whole series (weekly pattern, season, a trend where there are two years to
+  show one) with a single step at the date. The level is also allowed to
+  wander from week to week, by an amount learned from the data. A series that
+  keeps to its pattern gets a narrow range. One that drifts gets a wide one,
+  because it would have moved anyway: on series built as a random walk with no
+  change at all, a plain before-and-after model reported a change in 39 of 60,
+  and this reports one in 7. `settle=` leaves out a bedding-in period;
+  `drivers=` takes a comparator the change did not reach. The same sum is run
+  at earlier dates as placebo tests, and a check fails if they find changes
+  that were not there.
+- **`ht.trajectory`: will we hit the target, and what would it take?** Give a
+  target, a date and which way is good. It forecasts to the date and gives
+  the chance of meeting the target on the present course, from how far out
+  forecasts of the same length made at earlier dates turned out to be. Over
+  150 synthetic hospitals the stated chances matched how often targets were
+  met (stated 7%, 30%, 46%, 70%, 87%; met 12%, 27%, 50%, 75%, 85%), and the
+  90% range held what happened 91% of the time. Beside the chance: the gap
+  from the recent level, the change needed per week, and the biggest move of
+  that kind in the history over the same length of time. `direction` has no
+  default.
+- **`ht.data_quality`: is this table fit to use?** One report of every fault
+  the tools look for and some they cannot see, with rows counted and
+  examples given. It refuses nothing and changes nothing. Dates the tools
+  would refuse are reported with the reason, not raised.
+- **`make_hospital(noise=, mess=)`.** `noise` makes the hospital itself less
+  regular: demand that wanders, two outbreaks, one step in the level, all
+  recorded in `truth["noise"]`. `mess` plants recording faults in the finished
+  tables: copied rows, discharges never recorded, discharges with a date and
+  no time, a ward renamed part-way, a ward spelt two ways, a thin week. They
+  are listed in `hospital.faults`. Both are 0 by default, and at 0 the
+  hospital is identical to the one in 0.5.3.
+- A fifth tutorial notebook, `05_change_and_targets.ipynb`.
+
+### Known limits
+
+- The step is an hour, a day or a week. A monthly target is judged over four
+  weeks (`window=4`).
+- `impact` fits one step. A change that came in over months is averaged.
+- `trajectory` forecasts the present course. It carries a trend forward only
+  when two years of history show one, and a check fails when earlier
+  forecasts all missed the same way.
+- `impact` by the hour takes several seconds on a year of data.
+
 ## 0.5.3
 
 One fault found in review of 0.5.2, with the reviewer's tests, as given, in

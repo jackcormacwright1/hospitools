@@ -11,9 +11,9 @@ ready to build.
 
 Built in 0.1. Still to add:
 
-- Counts over time compared as a rate ratio (admissions per week before and after a change).
+- Counts over time compared before and after a change: now `impact`.
 - Adjusted medians, not only adjusted averages.
-- A before-and-after mode that warns when the two periods cover different seasons.
+- A before-and-after mode that warns when the two periods cover different seasons: now `impact`, which checks it.
 - Matching as an alternative to strata when there are many adjustment columns.
 
 ### event_times, spc, queue
@@ -38,6 +38,15 @@ Built in 0.4.0. Still to add:
 - **Method:** standardise, cluster, and describe each group by what makes it different. Report how stable the groups are when the data are resampled.
 - **Test:** synthetic data with planted groups.
 - **Doubt:** the least clear need of the four. Build last, and only if a real question turns up.
+
+### impact, trajectory, data_quality
+
+Built in 0.6.0. Still to add:
+
+- A month as the step, in all three and in `forecast`.
+- `impact`: several groups at once; a change that came in gradually; a comparator found for you.
+- `trajectory`: a plan's expected effect built in, so the chance is for the plan and not only the present course.
+- `data_quality`: a `fix=` that returns the table with the mechanical faults mended (copies dropped, spellings joined), listed.
 
 ## Simulators
 
@@ -67,4 +76,4 @@ Built in 0.5.0. What it does not do yet is listed in the roadmap under 0.5.0.
 
 ## Order
 
-sessions (an earlier model to port), then waiting_list and clinics.
+waiting_list, then sessions with clinics as a second mode. See the roadmap for why the order changed.

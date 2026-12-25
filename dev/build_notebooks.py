@@ -607,6 +607,145 @@ for line in result.assumptions:
 """)
 
 
+# ---- 5. did it work, will we get there, and is the table any good ------------------------------
+
+start("05_change_and_targets.ipynb")
+md("""
+# Did it work, will we get there, and is the table any good?
+
+Three questions that come round every month. Each takes one call.
+""")
+code("""
+%matplotlib inline
+import numpy as np
+import pandas as pd
+import hospitools as ht
+
+hospital = ht.synthetic.make_hospital(seed=1, days=730, scale=0.5)
+attendances = hospital.ed_attendances
+""")
+md("""
+## Is this table fit to use?
+
+Start here with any new extract. Each tool stops at the first thing it cannot
+work with, so a table with five faults is met one refusal at a time.
+`data_quality` looks for all of them at once. It refuses nothing and changes
+nothing.
+
+The synthetic hospital is tidy, so to have something to find, ask for an
+untidy one. `mess` plants the faults real extracts have and lists what it
+planted.
+""")
+code("""
+untidy = ht.synthetic.make_hospital(seed=1, days=365, scale=0.5, mess=0.5)
+untidy.faults
+""")
+code("""
+report = ht.data_quality(untidy.spells, start="admitted", end="discharged", id="spell_id",
+                         group="ward_group", period_end=untidy.end)
+report
+""")
+md("""
+Every planted fault is there. The table says how many rows each one touches
+and what it would do to an answer.
+""")
+code("""
+pd.set_option("display.max_colwidth", 200)
+report.to_frame().query("not passed")[["check", "rows", "what it means"]]
+""")
+md("""
+A missing week shows best as a picture. This is the attendance table, where
+most of one week was dropped.
+""")
+code("""
+ht.data_quality(untidy.ed_attendances, start="arrived", period_end=untidy.end).plot();
+""")
+md("""
+## Did the change work?
+
+Suppose a same-day unit opened on 2 November 2026 and took one in ten of the
+patients who would have come to the emergency department. Here that is done
+by removing one attendance in ten from that date, so the true answer is known:
+ten per cent fewer.
+""")
+code("""
+opened = pd.Timestamp("2026-11-02")
+rng = np.random.default_rng(0)
+after_opening = attendances[(attendances["arrived"] < opened) | (rng.random(len(attendances)) < 0.9)]
+
+result = ht.impact(after_opening, when="arrived", change=opened, holidays="england",
+                   period_end=hospital.end, name="ED attendances")
+result
+""")
+code("result.plot();")
+md("""
+One model is fitted to the whole series: its weekly pattern, its season, and
+one step at the date. The step is the answer, about ten per cent fewer, with a
+range.
+
+Two things in the result are worth reading every time.
+
+**How much the level wanders.** A series that keeps to its pattern says a lot
+about where it would have been. One that drifts of its own accord, as a
+waiting list or a slowly shifting demand does, says much less, because it
+would have moved anyway. The tool learns which kind it has and widens the
+range to suit. This hospital is close to the first kind. Ask for a less
+regular one and the range grows.
+""")
+code("""
+rough = ht.synthetic.make_hospital(seed=1, days=730, scale=0.5, noise=0.6)
+keep = (rough.ed_attendances["arrived"] < opened) | (rng.random(len(rough.ed_attendances)) < 0.9)
+wandering = ht.impact(rough.ed_attendances[keep], when="arrived", change=opened, holidays="england",
+                      period_end=rough.end, name="ED attendances")
+rows = ["difference per week", "difference range", "difference as % of expected", "level wanders each week by"]
+pd.DataFrame({"tidy hospital": result.headline, "irregular hospital": wandering.headline}).loc[rows]
+""")
+md("""
+**The placebo tests.** The same sum is run at earlier dates, on the history
+before the change, where the answer should be nothing. If those come out as
+clear differences, the method finds changes that were not there on this
+series, and a check fails.
+""")
+code("""
+result.details["placebo tests"].round({"difference per week": 1, "lower": 1, "upper": 1})
+""")
+md("""
+What the tool cannot do is say why. The difference is everything that was
+different after the date. If something else began the same month, it is in
+the figure too. `result.assumptions` says this in full.
+
+## Will we hit the target?
+
+Take the share of attendances that leave within four hours, and a target of
+56% over the four weeks to 13 June 2027, about ten weeks after the data end.
+""")
+code("""
+in_time = attendances.assign(in_time=lambda t: ((t["departed"] - t["arrived"]).dt.total_seconds() <= 4 * 3600).astype(int))
+course = ht.trajectory(in_time, when="arrived", value="in_time", how="mean", window=4,
+                       target=0.56, by="2027-06-13", direction="at least",
+                       period_end=hospital.end, name="seen within four hours")
+course
+""")
+code("course.plot();")
+md("""
+The chance is for the present course: the level the series is at, with its
+weekly pattern and season, and nothing in it that has not started. It comes
+from forecasts of the same length made at earlier dates and compared with what
+then happened, so with little history it stays close to evens.
+
+The other figures are for the conversation that follows. The gap is what has
+to be found. The change needed per week is the pace. The biggest move of that
+kind in the history says whether the service has ever improved that fast.
+
+`direction` has no default. For a share seen in time, good is `"at least"`.
+For a list size or a count of long waits, it is `"at most"`.
+""")
+code("""
+for line in course.assumptions[:4]:
+    print("-", line)
+""")
+
+
 # ---- write ------------------------------------------------------------------------------------
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.5.2 is on PyPI. 0.5.3 is built and waiting to
+Status at the time of writing: 0.5.3 is on PyPI. 0.6.0 is built and waiting to
 be released.
 
 Two rules shape everything below.
@@ -167,34 +167,102 @@ In the reviewer's order:
 3. Capacity that is not clinicians: cubicles and treatment spaces, and boarding while waiting for a bed
 4. Staffing optimisation: given so many extra clinician-hours, the rotas that cut waits most
 
-## 0.6.0: theatres
+## The order from 0.6.0, agreed December 2026
 
-- `sessions`: list booking, utilisation, overrun risk. With `refits`
+The first plan went theatres, waiting lists, presets, linking. It was changed
+for two reasons. The kit was strong on "model this service" and thin on what
+analysts are asked every month: did it work, will we hit the target, is this
+table any good. And presets and documentation are better written last, when
+the whole set of tools is there to be described.
 
-## 0.7.0: waiting lists and clinics
+| Release | Contents |
+|---|---|
+| 0.6.0 | `impact`, `trajectory`, `data_quality`; noise and mess in the synthetic hospital |
+| 0.7.0 | Waiting lists |
+| 0.8.0 | Sessions: theatre lists first, clinics as a second mode |
+| 0.9.0 | A write-up from any result, and a local app for people who do not use Python |
+| 0.10.0 | Tools that feed each other |
+| 0.11.0 | Presets, documentation and the interface review: the release candidate |
 
-- `waiting_list` and `clinics`. With `refits`
+## 0.6.0: the monthly questions (built, not yet released)
 
-## 0.8.0: national datasets
+- [x] `impact`: did the change work? One model with a step at the date, a level that is allowed to wander, and placebo tests
+- [x] `trajectory`: will we hit the target by the date, and what would it take?
+- [x] `data_quality`: every fault the tools look for, and some they cannot, in one report that refuses nothing
+- [x] `make_hospital(noise=, mess=)`: a less regular hospital and less tidy recording, both off by default, both recorded
 
-- Optional presets that map published specifications onto the tools' column roles (data-standards.md)
-- Scotland and Northern Ireland bank holidays
+Left out of these on purpose:
 
-## 0.9.0: tools that feed each other
+- A month as the step. `forecast`, `impact` and `trajectory` work by hour, day or week; a monthly target is judged over four weeks. Monthly returns are common enough that this should follow
+- `impact` for several groups at once, and for a change that came in gradually (one step is fitted)
+- `impact` with a comparison group chosen for you. A comparator is given as a driver
+- `trajectory` with a plan's effect built in. The forecast is the present course only
+- `data_quality` for the meaning of values: a reused ward code, a changed definition
 
-- A forecast driving `beds`; `ed` admissions driving `beds`
+## 0.7.0: waiting lists
+
+- `waiting_list`: where will the list be in a year, and what activity clears the backlog? Stock and flow by weeks waited. With `refits`
+- A synthetic list with known rates
+- Sessions needed to keep up with additions: the link to 0.8.0
+
+## 0.8.0: sessions
+
+- `sessions`: how should lists be booked to use the time without running over? Durations as a spread by procedure and surgeon, turnaround and late starts, many lists simulated under each booking rule. With `refits`
+- A booking guide: which mixes of procedures fit a session at an acceptable risk of overrun
+- Recommended booking times by procedure, against the times now planned
+- Cancellations and patients who do not arrive on the day
+- A synthetic theatre table, simulated by separate code, and a replay check against the lists as they were really booked
+- Then: the cost of each kind of miss; the national capped measure of utilisation by its published definition; clinics as a second mode (appointments, did-not-attends, follow-up ratios, templates)
+- Not in the first version: which patients to book (it needs the waiting list), the order of cases, emergencies interrupting a list, recovery and ward beds
+
+## 0.9.0: a write-up and a way in
+
+- A one-page report, Word or HTML, from any result: headline, chart, assumptions and checks in plain words
+- Small-number suppression as an option on every output
+- A local app: load a table, pick the columns, get the result. Nothing leaves the machine. It runs the tools; it is not a dashboard
+
+## 0.10.0: tools that feed each other
+
+- A forecast driving `beds`; `ed` admissions driving `beds`; additions to a list driving `sessions`
 - Beds with a capacity limit, so patients wait
 - This is the test of the 0.2 conventions: if linking two tools needs glue code, the conventions were wrong
 
-## 0.10.0: release candidate
+## 0.11.0: presets, documentation, release candidate
 
-- Validation write-up published
-- Interface review: every argument name and result column; anything to be renamed is renamed here, with warnings
+- Optional presets that map published specifications onto the tools' column roles (data-standards.md)
+- Scotland and Northern Ireland bank holidays
 - Documentation site with one page per question an analyst asks
+- Interface review: every argument name and result column; anything to be renamed is renamed here, with warnings
+- Validation write-up published
+
+## Carried over, with no release yet
+
+Everything below was in an earlier plan and is in none of the releases above.
+It is kept here so that it is dropped on purpose or not at all.
+
+From review, still to do:
+
+- Forecast changes that apply to one group and not the whole
+- Scenario savings, and ranges from refitting, at the daytime peak in `beds`
+- Competing ways of leaving in `event_times`: treated, discharged, removed from a list
+- Steadier holiday effects when a holiday has been seen once or twice
+- For `ed`, in the reviewer's order: out-of-sample validation; clinical priority; capacity that is not clinicians; staffing optimisation. And the rest of the list under 0.5.0
+
+From new-tools.md and refinements.md:
+
+- `compare`: adjusted medians; matching in place of strata
+- `event_times`: two groups' curves compared with a range
+- `queue`: service times that vary more or less than the textbook case; a rate that changes through the day
+- `beds`: ward moves, a capacity limit, year-by-year projection, discharge-ready days, changes that reach patients already in a bed
+- Funnel plots: many sites or consultants against the average, with limits that widen for small units
+- Standard gap figures by deprivation and other groups
+- Charts: more than one standard chart per tool, number formats, fonts, a dark theme
+- Inputs: the clocks changing in hourly series; a check for impossible values in `forecast` and `compare`
+- Package: a type checker and a linter in CI
 
 ## 1.0.0: stable
 
-The same contents as 0.10 with a promise attached: code written against 1.x
+The same contents as 0.11 with a promise attached: code written against 1.x
 keeps working until 2.0. Conditions:
 
 - Every tool validated against real data at one organisation or more
@@ -205,7 +273,6 @@ keeps working until 2.0. Conditions:
 ## 1.x: depth
 
 - `associate` and `categorise`
-- One-page reports from any result
 - Speed: parallel backtests and refits
 - Worked case studies, each a full operational question end to end
 
@@ -217,7 +284,7 @@ compete with emergencies for beds, discharges set the pace of the waiting
 list. Scenarios run across the system. This breaks the tool-per-table
 interface, which is why it is a major version. It may never be the right
 move: separate tools are easy to trust and explain, and a whole-hospital model
-is neither. Decide after 0.9 shows how well the tools link.
+is neither. Decide after 0.10 shows how well the tools link.
 
 ## 3.0.0: beyond one hospital
 
@@ -227,5 +294,5 @@ capacity) or a platform (a stable interface for other people's tools).
 ## Not planned
 
 - Anything that needs real patient data in the repository or the tests
-- A dashboard application
+- A dashboard application. (The local app in 0.9.0 runs a tool on a table and shows the result. It keeps no data and monitors nothing.)
 - Machine-learning prediction for individual patients

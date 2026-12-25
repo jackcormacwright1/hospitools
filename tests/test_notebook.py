@@ -33,7 +33,7 @@ def test_the_first_tutorial_is_the_example_notebook_without_its_outputs():
     assert not any(cell.get("outputs") for cell in shipped.cells)  # run `python dev/build_notebooks.py` after a change
 
 
-@pytest.mark.parametrize("name", ["02_your_own_table.ipynb", "03_more_tools.ipynb"])
+@pytest.mark.parametrize("name", ["02_your_own_table.ipynb", "03_more_tools.ipynb", "05_change_and_targets.ipynb"])
 def test_the_tutorials_run_in_the_folder_demo_writes(tmp_path, name):
     nbformat = pytest.importorskip("nbformat")
     nbclient = pytest.importorskip("nbclient")

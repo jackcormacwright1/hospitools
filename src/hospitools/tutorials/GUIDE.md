@@ -327,3 +327,98 @@ to work at the same rate as those already there, which the data cannot test.
 - you want next winter. It simulates the department as it was over the days
   in the table, with no growth or season added;
 - you have under two weeks of attendances (refused) or under four (no ranges).
+
+## impact
+
+**Question.** Did the change work? What happened after a date, against what
+would have been expected without it.
+
+**Table.** As for `forecast`: one row per event, or dated measurements.
+
+**Other inputs.** `change` is the date the change took effect. `freq` is
+`"h"`, `"D"` or `"W"`. `settle` leaves out so many steps straight after the
+change, for something that took time to bed in. `holidays` as in `forecast`.
+`drivers` is a table of outside numbers the change did not touch (the same
+measure at another site, temperature), so that a rise everywhere is not read
+as the change.
+
+**Method.** One model is fitted to the whole series: the weekly pattern, the
+season where there is a year of data, a trend where there are two, and one
+step at the change. The step is the answer. Its range allows for
+neighbouring weeks resembling each other.
+
+**Gives.** The difference per day or week with a range, as a percentage, and
+as a total for counts; what would have been expected; and placebo tests, the
+same sum at earlier dates where nothing changed, to show whether the range
+can be trusted on this series.
+
+**Needs** eight weeks before the change at the very least; a year before it
+if the season matters.
+
+**Will not work when**
+- something else changed at about the same time. The difference is
+  everything that was different after the date, and nothing can separate two
+  things that began together;
+- the series was already rising or falling and there are under two years of
+  data, so no trend can be fitted. The placebo tests fail; believe them;
+- the months after the change were never seen before it. Checked;
+- the change came in gradually over months. One step is fitted, so the
+  answer is an average of before it took hold and after.
+
+## trajectory
+
+**Question.** Will we hit the target by the date, and what would it take?
+
+**Table.** As for `forecast`. For a share, such as seen within four hours,
+use `how="mean"` on a column of ones and noughts; for a balance, such as a
+list size, `how="last"`.
+
+**Other inputs.** `target` is the figure to reach and `by` the date.
+`direction` is `"at least"` or `"at most"` and has no default: which way is
+good cannot be read from the numbers. `window` is how many steps the target
+is judged over, averaged (with weeks, 4 is close to a month). `methods`,
+`holidays` and `drivers` as in `forecast`.
+
+**Gives.** The forecast for the target period with a range; the chance of
+meeting the target on the present course; the gap from the recent level; the
+change needed per week; the biggest move of that kind the history has ever
+shown over the same length of time; and when the forecast first meets the
+target, if it does.
+
+**Needs** enough history to have tested a forecast that far ahead: at least
+twelve weeks more than the distance to the date, and three times the
+distance for a chance worth quoting.
+
+**Will not work when**
+- you want the chance of success if a plan is delivered. The forecast is the
+  present course, with nothing in it that has not started;
+- the series has been improving steadily and there are under two years of
+  data. The forecast holds the present level and does not carry a recent run
+  forward. A check says when earlier forecasts all missed the same way;
+- the date is further off than the history can test. Refused, or reported
+  with a failed check and a chance near evens.
+
+## data_quality
+
+**Question.** Is this table fit to use?
+
+**Table.** Any table with one row per stay, attendance or event. `start` is
+the only column needed. `end`, `id` (should differ on every row), `person`
+(the patient), `group` and `value` each add the checks that need them.
+`period_end` is when the extract was taken.
+
+**Gives.** One row per check: whether it passed, how many rows are affected,
+example rows, and what the fault would do to an answer. Looked for: dates
+that cannot be read; ends before starts; ends never recorded; dates with no
+time of day mixed in with real times; a default time entered in place of the
+real one; copied rows and repeated identifiers; one person in two places at
+once; weeks with far fewer rows than their neighbours; a group spelt two
+ways, renamed part-way through, or not present throughout; values that are
+not numbers or lie far outside the rest. `.plot()` draws rows by week.
+
+**Will not work when**
+- the table is the wrong extract but a tidy one. Nothing here can tell;
+  check a total against a figure you already trust;
+- a quiet week was really quiet. It is marked as thin all the same;
+- the fault is in what a value means (a ward code reused, a changed
+  definition) and not in its form.

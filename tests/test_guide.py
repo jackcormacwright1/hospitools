@@ -62,8 +62,8 @@ def test_help_names_every_tool(capsys):
 
 def test_demo_writes_notebooks_and_data_that_the_tools_can_read(tmp_path, capsys):
     folder = ht.demo(tmp_path / "new" / "demo")
-    assert "Wrote 2 guides, 4 notebooks and 3 example tables" in capsys.readouterr().out
-    assert sorted(p.name for p in folder.iterdir()) == ["01_first_look.ipynb", "02_your_own_table.ipynb", "03_more_tools.ipynb", "04_emergency_department.ipynb", "GUIDE.md", "START_HERE.md", "data"]
+    assert "Wrote 2 guides, 5 notebooks and 3 example tables" in capsys.readouterr().out
+    assert sorted(p.name for p in folder.iterdir()) == ["01_first_look.ipynb", "02_your_own_table.ipynb", "03_more_tools.ipynb", "04_emergency_department.ipynb", "05_change_and_targets.ipynb", "GUIDE.md", "START_HERE.md", "data"]
     stays = pd.read_csv(folder / "data" / "stays.csv")
     attendances = pd.read_csv(folder / "data" / "attendances.csv")
     assert ht.occupancy(stays, start="admitted", end="discharged", period_start="2025-01-01").ok

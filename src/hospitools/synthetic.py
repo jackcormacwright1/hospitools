@@ -81,9 +81,15 @@ class Hospital:
     ed_attendances
         One row per emergency department attendance.
     truth
-        The parameters everything was drawn from.
+        The parameters everything was drawn from. With ``noise``,
+        ``truth["noise"]`` holds what was added: the multiplier on demand for
+        each day, the outbreaks and the step.
     start, end
         The period covered.
+    faults
+        With ``mess``, the recording faults that were planted: one row per
+        kind, with the table it is in and how many rows it touched. Empty for
+        a tidy hospital.
     """
 
     spells: pd.DataFrame
@@ -91,6 +97,7 @@ class Hospital:
     truth: dict[str, Any] = field(repr=False)
     start: pd.Timestamp
     end: pd.Timestamp
+    faults: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=["table", "fault", "rows"]), repr=False)
 
     def __repr__(self) -> str:
         return (
@@ -121,6 +128,8 @@ def make_hospital(
     start: str = "2025-04-01",
     scale: float = 1.0,
     run_in_days: int = 120,
+    noise: float = 0.0,
+    mess: float = 0.0,
 ) -> Hospital:
     """Generate a synthetic hospital.
 
@@ -137,6 +146,27 @@ def make_hospital(
     run_in_days
         How long before ``start`` generation begins, so that the hospital is
         full on day one. ``0`` gives a hospital that opens empty.
+    noise
+        How much less regular the hospital itself is, from 0 to 1. At 0 (the
+        default) demand follows its weekly pattern and season with nothing
+        but chance on top, which is what makes the true answer to a test
+        knowable. Above 0, demand also wanders from week to week, two
+        outbreaks push attendances and lengths of stay up for a fortnight or
+        so, and the level steps once, part-way through. Everything added is
+        recorded in ``truth["noise"]``. At 1 the result looks like a hard
+        year at a real hospital.
+    mess
+        How untidy the recording is, from 0 to 1. Above 0, faults of the
+        kinds real extracts have are planted in the finished tables: copied
+        rows, discharges never recorded, discharges stamped with a date and
+        no time, a ward renamed part-way through, a ward name in two
+        spellings, and a week of attendances mostly missing. The value sets
+        how many rows each fault touches. ``faults`` on the result lists
+        what was planted, so ``data_quality`` can be tested against it.
+
+    ``noise`` and ``mess`` are for seeing how a tool copes, and for practice
+    on something closer to a real table. Leave both at 0 to test whether a
+    tool finds the right answer: only then is the right answer known.
 
     Examples
     --------
@@ -152,6 +182,9 @@ def make_hospital(
     seed = whole_number(seed, "seed", minimum=0)
     if not isinstance(scale, (int, float)) or not 0 < scale < float("inf"):
         raise ValueError("scale must be a positive number")
+    for label, amount in (("noise", noise), ("mess", mess)):
+        if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not 0 <= amount <= 1:
+            raise ValueError(f"{label} must be a number from 0 to 1, got {amount!r}")
 
     rng = np.random.default_rng(seed)
     truth = {k: (dict(v) if isinstance(v, dict) else v) for k, v in _DEFAULT_TRUTH.items()}
@@ -174,6 +207,12 @@ def make_hospital(
     on_holiday = np.where(dates.isin(holidays["bank holiday"]), truth["ed_bank_holiday_multiplier"], 1.0)
     on_holiday = np.where(dates.isin(holidays["Christmas Day"]), truth["ed_christmas_day_multiplier"], on_holiday)
     daily_mean = truth["ed_mean_daily_attendances"] * weekday * seasonal * on_holiday
+    longer_stays = np.ones(days)  # multiplier on emergency lengths of stay, by day of admission
+    if noise:
+        extra = _noise(noise, dates, period_start, period_end, np.random.default_rng([seed, 1]))
+        daily_mean = daily_mean * extra["demand"]
+        longer_stays = extra["stay"]
+        truth["noise"] = extra["truth"]
     daily_count = rng.poisson(daily_mean)
     n_ed = int(daily_count.sum())
 
@@ -238,6 +277,9 @@ def make_hospital(
         }
     )
     emergency["admitted"] = pd.to_datetime(emergency["admitted"])
+    if noise:
+        on_day = (emergency["admitted"].dt.normalize() - dates[0]).dt.days.clip(0, days - 1).to_numpy()
+        em_los = em_los * longer_stays[on_day]
     emergency["discharged"] = _daytime_discharge(emergency["admitted"], em_los, rng)
 
     # ---- elective spells: weekdays only, and not on bank holidays -------------------------
@@ -287,7 +329,104 @@ def make_hospital(
         ["spell_id", "patient_id", "admitted", "discharged", "admission_method", "ward_group", "age", "attendance_id"]
     ]
 
-    return Hospital(spells=spells, ed_attendances=ed, truth=truth, start=period_start, end=period_end)
+    hospital = Hospital(spells=spells, ed_attendances=ed, truth=truth, start=period_start, end=period_end)
+    return _untidy(hospital, mess, np.random.default_rng([seed, 2])) if mess else hospital
+
+
+def _noise(noise: float, dates: pd.DatetimeIndex, period_start, period_end, rng: np.random.Generator) -> dict:
+    """What an irregular year adds: demand that wanders, two outbreaks, and one step in the level."""
+    days = len(dates)
+    # demand wanders: each day's level is mostly yesterday's, so busy and quiet spells last a few weeks
+    hold, size = 0.95, 0.08 * noise
+    shocks = rng.standard_normal(days) * size * np.sqrt(1 - hold**2)
+    wander = np.zeros(days)
+    wander[0] = rng.standard_normal() * size
+    for day in range(1, days):
+        wander[day] = hold * wander[day - 1] + shocks[day]
+    demand = np.exp(wander - size**2 / 2) * rng.gamma(1 / (0.06 * noise) ** 2, (0.06 * noise) ** 2, size=days)  # and day-to-day scatter
+
+    length = (period_end - period_start).days
+    in_period = np.flatnonzero((dates >= period_start) & (dates < period_end))
+    stay = np.ones(days)
+    outbreaks = []
+    for third in (0, 2):  # one in the first third of the period and one in the last, so they do not run together
+        if length < 90:
+            break
+        begins = in_period[0] + third * length // 3 + int(rng.integers(0, max(length // 3 - 21, 1)))
+        lasts = int(rng.integers(10, 22))
+        demand[begins : begins + lasts] *= 1 + 0.15 * noise
+        stay[begins : begins + lasts] *= 1 + 0.30 * noise
+        outbreaks.append({"start": dates[begins], "end": dates[min(begins + lasts, days - 1)], "demand": 1 + 0.15 * noise, "stay": 1 + 0.30 * noise})
+    step = None
+    if length >= 120:
+        at = in_period[0] + length // 3 + int(rng.integers(0, length // 3))
+        by = float(rng.choice([-1, 1]) * rng.uniform(0.04, 0.08) * noise)
+        demand[at:] *= 1 + by
+        step = {"date": dates[at], "demand": 1 + by}
+    return {
+        "demand": demand,
+        "stay": stay,
+        "truth": {
+            "level": noise,
+            "daily": pd.DataFrame({"date": dates, "demand multiplier": demand, "stay multiplier": stay}),
+            "outbreaks": outbreaks,
+            "step": step,
+        },
+    }
+
+
+def _untidy(hospital: Hospital, mess: float, rng: np.random.Generator) -> Hospital:
+    """Plant the faults real extracts have in a finished hospital's tables, and record each one."""
+    spells, ed = hospital.spells.copy(), hospital.ed_attendances.copy()
+    planted = []
+
+    def some(candidates, share, least=1):
+        """A random ``share`` of the candidate rows, and never none of them."""
+        count = min(len(candidates), max(least, int(round(share * len(candidates)))))
+        return rng.choice(np.asarray(candidates), size=count, replace=False)
+
+    finished = spells.index[spells["discharged"].notna()]
+    long_ago = spells.index[spells["discharged"].notna() & (spells["admitted"] < hospital.end - pd.Timedelta(days=90))]
+    if len(long_ago):
+        lost = some(long_ago, 0.01 * mess)
+        spells.loc[lost, "discharged"] = pd.NaT
+        planted.append(("spells", "discharge never recorded", len(lost)))
+    still = spells.index[spells["discharged"].notna()]
+    stamped = some(still, 0.15 * mess)
+    spells.loc[stamped, "discharged"] = spells.loc[stamped, "discharged"].dt.normalize()
+    early = spells["discharged"] < spells["admitted"]  # a same-day stay, stamped at midnight, would end before it began
+    spells.loc[early, "discharged"] = spells.loc[early, "admitted"]
+    planted.append(("spells", "discharge stamped with a date and no time", len(stamped)))
+
+    renamed_on = hospital.start + (hospital.end - hospital.start) * 0.6
+    renamed = spells.index[(spells["ward_group"] == "Elderly care") & (spells["admitted"] >= renamed_on)]
+    spells.loc[renamed, "ward_group"] = "Care of the elderly"
+    planted.append(("spells", "ward renamed part-way through", len(renamed)))
+    medical = spells.index[spells["ward_group"] == "Medical"]
+    if len(medical):
+        respelt = some(medical, 0.02 * mess)
+        spells.loc[respelt, "ward_group"] = "medical "
+        planted.append(("spells", "ward name spelt a second way", len(respelt)))
+
+    copied = some(spells.index, 0.01 * mess)
+    spells = pd.concat([spells, spells.loc[copied]]).sort_values("admitted", kind="stable", ignore_index=True)
+    planted.append(("spells", "row copied", len(copied)))
+
+    weeks = pd.date_range(hospital.start + pd.Timedelta(days=(-hospital.start.day_of_week) % 7), hospital.end - pd.Timedelta(days=7), freq="7D")
+    if len(weeks) >= 8:
+        week = weeks[int(rng.integers(2, len(weeks) - 2))]
+        in_week = ed.index[(ed["arrived"] >= week) & (ed["arrived"] < week + pd.Timedelta(days=7))]
+        gone = some(in_week, 0.6 + 0.3 * mess)
+        ed = ed.drop(index=gone)
+        planted.append(("ed_attendances", f"most of the week of {week:%Y-%m-%d} missing", len(gone)))
+    again = some(ed.index, 0.01 * mess)
+    ed = pd.concat([ed, ed.loc[again]]).sort_values("arrived", kind="stable", ignore_index=True)
+    planted.append(("ed_attendances", "row copied", len(again)))
+
+    hospital.spells, hospital.ed_attendances = spells, ed
+    hospital.faults = pd.DataFrame(planted, columns=["table", "fault", "rows"])
+    hospital.truth["mess"] = mess
+    return hospital
 
 
 # ---- an emergency department with a real queue in it ------------------------------------------

@@ -119,7 +119,8 @@ def _draw_matplotlib(chart: Chart, colours, ax):
             y, low, high = (np.asarray(v, dtype=float) for v in (layer.y, layer.lower, layer.upper))
             ax.errorbar(list(layer.x), y, yerr=[y - low, high - y], fmt="o", color=colour, markersize=7, linewidth=2,
                         capsize=4, label=layer.label)
-            ax.margins(x=0.5 / max(len(y), 1) + 0.1)
+            if all(other.kind == "points" for other in chart.layers):  # room either side of a few dots; lines set their own span
+                ax.margins(x=0.5 / max(len(y), 1) + 0.1)
         else:
             ax.plot(layer.x, layer.y, color=colour, linewidth=2 if layer.colour is not None else 1.5,
                     linestyle="--" if layer.dashed else "-", label=layer.label)
