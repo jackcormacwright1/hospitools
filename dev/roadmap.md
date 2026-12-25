@@ -1,7 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.5.3 is on PyPI. 0.6.0 is built and waiting to
-be released.
+Status at the time of writing: 0.6.0 is on PyPI.
 
 Two rules shape everything below.
 
@@ -184,7 +183,7 @@ the whole set of tools is there to be described.
 | 0.10.0 | Tools that feed each other |
 | 0.11.0 | Presets, documentation and the interface review: the release candidate |
 
-## 0.6.0: the monthly questions (built, not yet released)
+## 0.6.0: the monthly questions (released)
 
 - [x] `impact`: did the change work? One model with a step at the date, a level that is allowed to wander, and placebo tests
 - [x] `trajectory`: will we hit the target by the date, and what would it take?

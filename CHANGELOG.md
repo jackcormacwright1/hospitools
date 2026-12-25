@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 (not yet released)
+## 0.6.0
 
 Three tools for questions an analyst is asked every month, and a less tidy
 synthetic hospital to try them on. Nothing that existed has changed: every
