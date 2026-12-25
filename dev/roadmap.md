@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.5.1 is on PyPI. 0.5.2 is built and waiting to
+Status at the time of writing: 0.5.2 is on PyPI. 0.5.3 is built and waiting to
 be released.
 
 Two rules shape everything below.
@@ -152,6 +152,11 @@ Six faults from review of 0.5.0, and two from a late review of 0.4.3: see the ch
 ## 0.5.2: review fixes (released)
 
 Four faults from review of 0.5.1: see the changelog.
+
+## 0.5.3: review fix (built, not yet released)
+
+The mix of streams in each reshuffled copy: see the changelog. The reviewer's advice after it: `ed` has gone as far as
+synthetic data can take it, and the next confidence comes from real data. Move on to 0.6.0.
 
 ## After 0.5.0, from review: what `ed` needs before it grows
 
