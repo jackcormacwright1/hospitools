@@ -7,7 +7,7 @@ import pandas as pd
 
 from hospitools._core import read_intervals, record_settings, steps
 from hospitools.charts import Chart, Layer
-from hospitools.columns import ColumnError, as_moment, copied_rows_check, finite_numbers, whole_number
+from hospitools.columns import ColumnError, as_moment, copied_rows_check, finite_numbers, is_share, whole_number
 from hospitools.results import Check, Result
 
 _HOW = ("count", "sum", "mean", "last")
@@ -264,7 +264,8 @@ def spc(
         raise ValueError(f"baseline must leave between 8 and {len(y)} {unit}s to set the limits from, got {learn}")
 
     never_negative = bool((y >= 0).all())
-    rows, clipped, fewest, widths = [], False, len(y), []
+    yes_or_no = chart == "values" and denominator is None and is_share(table, value, how)  # an average that cannot pass 1
+    rows, clipped, capped, fewest, widths = [], False, False, len(y), []
     for k, begin in enumerate(starts):
         stop = starts[k + 1] if k + 1 < len(starts) else len(y)
         part = y[begin:stop]
@@ -296,6 +297,8 @@ def spc(
             lower, clipped = np.maximum(lower, 0.0), True
         if rate_kind == "share":
             upper = np.minimum(upper, per)
+        if yes_or_no and np.any(upper > 1):
+            upper, capped = np.minimum(upper, 1.0), True
         found = _signals(part, mean, sigma, run)
         if never_negative or rate_kind == "share":
             found["outside the limits"] = (part > upper) | (part < lower)
@@ -374,6 +377,8 @@ def spc(
         )
     if clipped:
         assumptions.append("The lower limit would be below zero, which the number cannot be, so it is drawn at zero.")
+    if capped:
+        assumptions.append("The upper limit would be above 1, which the average of a yes-or-no column cannot be, so it is drawn at 1.")
     if info["outside"]:
         assumptions.append(f"{info['outside']} rows fall outside the period or in a part {unit} at either end, and are left out.")
     if info["undated"]:

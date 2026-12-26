@@ -399,7 +399,9 @@ distance for a chance worth quoting.
   data. The forecast holds the present level and does not carry a recent run
   forward. A check says when earlier forecasts all missed the same way;
 - the date is further off than the history can test. Refused, or reported
-  with a failed check and a chance near evens.
+  with a failed check and a chance near evens;
+- the series is a share within a point or two of 0% or 100%. The forecast is
+  held inside the range, but the chance is rougher there than elsewhere.
 
 ## data_quality
 

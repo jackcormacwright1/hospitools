@@ -302,3 +302,15 @@ def length_of_stay(table: pd.DataFrame, start: str, end: str, unit: str = "days"
     data = resolve_columns(table, ["start", "end"], {"start": start, "end": end}, datetimes=["start", "end"])
     check_interval(data, "start", "end")
     return (data["end"] - data["start"]).dt.total_seconds() / seconds[unit]
+
+
+def is_share(table: pd.DataFrame, value: str | None, how: str) -> bool:
+    """Whether a series is the average of a yes-or-no column, and so can never be below 0 or above 1.
+
+    That is known for certain only when every value is True or False, or 0 or 1. A percentage held as a number out
+    of a hundred is not recognised: nothing in the numbers says that 90 is a percentage and not a count.
+    """
+    if how != "mean" or not value or value not in table.columns:
+        return False
+    column = table[value].dropna()
+    return bool(len(column)) and (pd.api.types.is_bool_dtype(column) or bool(column.isin([0, 1]).all()))

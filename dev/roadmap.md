@@ -1,6 +1,7 @@
 # Roadmap
 
-Status at the time of writing: 0.6.2 is on PyPI.
+Status at the time of writing: 0.6.2 is on PyPI. 0.6.3 is built and waiting to
+be released.
 
 Two rules shape everything below.
 
@@ -212,7 +213,18 @@ Left out of these on purpose:
 - [x] `data_quality`: runs of missing weeks of any length
 - [x] `impact`: a series with nothing left over is refused
 
-Carried into 0.7.0 from these two rounds: a list size cannot be negative, a
+## 0.6.3: review fixes (built, not yet released)
+
+- [x] A chance is always between 0 and 1
+- [x] A share is held between 0 and 1 in `forecast`, `trajectory`, `impact` and `spc`
+- [x] A target no share can meet is refused
+
+Still open after this round: near 0 or 1 the chance in `trajectory` treats a miss
+on either side alike, though a share has less room on one side. A proper fix
+works on a scale where the limits are far away (log-odds), and is for a later
+release.
+
+Carried into 0.7.0 from these rounds: a list size cannot be negative, a
 share cannot pass 1, and no answer may depend on the units a column is
 recorded in. The waiting-list tool is tested for all three from the start.
 

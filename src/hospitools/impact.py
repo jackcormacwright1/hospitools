@@ -22,7 +22,7 @@ import pandas as pd
 from hospitools import _ahead
 from hospitools._core import record_settings
 from hospitools.charts import Chart, Layer
-from hospitools.columns import ColumnError, as_moment, copied_rows_check, whole_number
+from hospitools.columns import ColumnError, as_moment, copied_rows_check, is_share, whole_number
 from hospitools.forecast import _LONG_GAP, _apply_holidays, _design, _holiday_counts, _holiday_effects, _when, _SEASON
 from hospitools.results import Check, Result
 
@@ -306,8 +306,9 @@ def impact(
     since = np.clip(position - before + 1, 0, None)  # the further from the last step before the change, the less is known
     room = quantile * fitted["scatter"] * np.sqrt(1 + wander * since)
     lower, upper = expected - room, expected + room
+    share = is_share(table, value, series.how)
     if series.never_negative:
-        expected, lower, upper = (np.clip(a, 0, None) for a in (expected, lower, upper))
+        expected, lower, upper = (np.clip(a, 0, 1.0 if share else None) for a in (expected, lower, upper))
     excludes_zero = bool(abs(difference) > reach)
 
     # the same sum on the history before the change alone: stop the history early, and pretend the change came a
@@ -440,6 +441,14 @@ def impact(
                "which of the two did what. The range is far wider than it would be without that driver, and the figure "
                "in the middle of it means little"),
         )] if outside is not None else []),
+        *([Check(
+            "what would have been expected is a share that could happen",
+            0 <= counterfactual <= 1,
+            f"expected without the change: {counterfactual:.3g}"
+            + ("" if 0 <= counterfactual <= 1 else
+               ", which no share can be. One step of the same size is fitted however close the series is to 0 or 1; this "
+               "near to the end of its range, the difference is overstated"),
+        )] if share else []),
         Check(
             "no long gaps in the data",
             not gap_matters,
