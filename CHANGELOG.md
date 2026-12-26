@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.1 (not yet released)
+## 0.6.1
 
 Five faults found by review of 0.6.0. Two of them gave a wrong answer with
 every check passing.

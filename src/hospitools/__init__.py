@@ -18,7 +18,7 @@ from hospitools.results import Check, Result
 from hospitools.spc import spc
 from hospitools.trajectory import trajectory
 
-__version__ = "0.6.1.dev0"
+__version__ = "0.6.1"
 
 __all__ = [
     "Check",

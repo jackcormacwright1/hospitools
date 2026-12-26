@@ -1,7 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.6.0 is on PyPI. 0.6.1 is built and waiting to
-be released.
+Status at the time of writing: 0.6.1 is on PyPI.
 
 Two rules shape everything below.
 
@@ -199,7 +198,7 @@ Left out of these on purpose:
 - `trajectory` with a plan's effect built in. The forecast is the present course only
 - `data_quality` for the meaning of values: a reused ward code, a changed definition
 
-## 0.6.1: review fixes (built, not yet released)
+## 0.6.1: review fixes (released)
 
 - [x] `trajectory`: the course needed meets a target judged over a window
 - [x] `impact`: a driver that changes with the change is refused; one that nearly does fails a check
