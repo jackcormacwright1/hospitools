@@ -662,6 +662,8 @@ def test_arguments_given_by_position_still_mean_what_they_meant(hospital):
         (ht.trajectory, ["table", "when", "target", "by", "direction", "value", "how", "freq", "window", "level", "methods",
                          "holidays", "name", "period_start", "period_end", "drivers", "drivers_when"]),
         (ht.data_quality, ["table", "start", "end", "id", "person", "group", "value", "period_start", "period_end"]),
+        (ht.waiting_list, ["table", "start", "end", "clock_start", "outcome", "treated", "priority", "urgent_first", "group", "thresholds", "weeks",
+                           "history", "order", "target", "over", "within", "by", "confidence", "scenarios", "level", "runs", "seed", "period_end"]),
     ],
 )
 def test_a_new_argument_only_ever_goes_at_the_end(tool, order):

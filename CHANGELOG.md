@@ -1,5 +1,85 @@
 # Changelog
 
+## 0.7.0 (unreleased)
+
+Waiting lists.
+
+### Added
+
+- **`ht.waiting_list`: where will the list be, who on it will have waited
+  too long, and what activity would bring it to a target?** One row per
+  pathway: when it joined the list, when it left, how it ended, and when the
+  wait began if that was earlier (`clock_start`). The list is rolled forward
+  a week at a time by weeks waited.
+  - **How many are treated and who is picked are kept apart.** Who is picked
+    is learned as the chance of treatment in a week at each length of wait,
+    among those then waiting, for each priority where there is enough
+    history. Treatments are shared out in that proportion without ever
+    taking more than are there. A change in who is picked never changes how
+    many are treated: with the same additions and no removals, the list is
+    the same size in every order, week by week. The learned order is in
+    `details["treatment order"]`.
+  - **Three orders**: `"as now"`, `"longest first"` and `"priority then
+    longest"` (which needs `urgent_first`, because which priority comes
+    first cannot be read from its name).
+  - **Removals without treatment** are a separate way of leaving, with their
+    own chance by weeks waited. Nobody leaves twice.
+  - **`details["approaching thresholds"]`**: already over each threshold,
+    and crossing within 4 and 13 weeks.
+  - **A target, with a chance.** `target` and `by`, with `over=52` (the
+    number waiting 52 weeks or more), `within=18` (the share waiting less
+    than 18) or neither (the size of the list). The result gives the chance
+    of meeting it as things are, the treatments a week that meet it with the
+    `confidence` asked for, how many would hold the list level, and how many
+    would hold the target afterwards. If more activity does not steadily
+    improve the measure, or no amount tried reaches it, no figure is given
+    and a check fails.
+  - **Ranges** come from simulated futures, each of which also re-reads the
+    history from its own resampling of the weeks, so they allow for the
+    rates and the recent level being known only roughly.
+  - No standard is built in. Thresholds are whatever is asked for, and a
+    threshold has one meaning: that many whole weeks or more since the clock
+    started, counted at the end of each week.
+  - Without `outcome`, exits are counted and carried forward as exits, and
+    anything about treatments, a target or an order is refused until the
+    table says which exits were treatments (`treated=True` says all were).
+- **`Scenario` has four new settings** for waiting lists: `treatments`,
+  `removals`, `validation` (a one-off check that removes a share of the
+  list) and `order`. `admissions` multiplies additions. The other simulators
+  refuse them by name, as `waiting_list` refuses theirs. Scenarios that do
+  not use them are unchanged, to the last digit.
+- **`ht.synthetic.make_waiting_list`**: a list for three specialties made
+  patient by patient, by different code from the tool, with known rates and
+  a known order of treatment. `after=` changes treatments, additions,
+  removals or the order part-way through, leaving everything before and the
+  additions themselves untouched, so what a scenario should give is known.
+- A sixth tutorial notebook, `06_waiting_lists.ipynb`.
+
+### How it tested
+
+On 160 synthetic lists, forecast from two years and compared with what
+happened next, ranges stated at 90% held the size of the list 86% of the
+time at six months and 87% at a year, and the numbers over 18 and 52 weeks
+87% to 92%. The average error in the size of the list a year out was 0.2%.
+On 40 lists, the activity the search asked for at a confidence of 80% met
+the target in 78% (list size) and 80% (waits over 52 weeks) of what really
+happened.
+
+### Known limits
+
+- **No season and no trend.** Each forecast week takes its additions and its
+  number of treatments from one week of the history. Choose `history` to
+  cover the weeks you expect to continue. A check fails when the first and
+  second halves of the history differ.
+- Everyone waiting is taken to be available: no booked dates and no periods
+  of unavailability. Planned for 0.7.1, with input from weekly counts.
+- Groups do not share treatments.
+- The mix of new arrivals, by time already on the clock and by priority, is
+  that of the history.
+- The ranges are a little narrow: 86% to 92% where 90% is stated.
+- A priority with fewer than 20 exits in the history takes the rates of its
+  whole group, and the assumptions say so.
+
 ## 0.6.3
 
 Two faults found by review of 0.6.2, and the same two looked for in the other

@@ -1,8 +1,8 @@
 # hospitools in one minute
 
-Tools for the questions a hospital analyst gets asked. Give a tool an
-ordinary table and say which columns to use. It gives back an answer, what it
-assumed, and what it checked.
+Tools for the questions a hospital analyst gets asked. Give a tool a table
+and say which columns to use. It gives back an answer, what it assumed, and
+what it checked.
 
 ## Questions it answers
 
@@ -19,6 +19,7 @@ assumed, and what it checked.
 | Did the change work, or would the number have moved anyway? | `impact` |
 | Will we hit the target by the date, and what would it take? | `trajectory` |
 | Is this table fit to use? | `data_quality` |
+| Where will the waiting list be, and what activity reaches a target? | `waiting_list` |
 
 ## What you need to bring
 
@@ -26,7 +27,7 @@ One table, in whatever shape and with whatever column names you already have.
 
 | Tool | One row per | Columns it uses |
 |---|---|---|
-| `occupancy`, `beds`, `event_times` | stay, wait or pathway | when it started; when it ended (empty if it has not); optionally a group such as ward |
+| `occupancy`, `beds`, `event_times`, `waiting_list` | stay, wait or pathway | when it started; when it ended (empty if it has not); optionally a group such as ward |
 | `forecast`, `spc`, `impact`, `trajectory` | event (an attendance, a fall), or a dated measurement | a date or time; optionally a number |
 | `compare` | anything | an outcome (a number, or yes/no); a group |
 | `queue` | no table | an arrival rate and how long one takes |
@@ -49,16 +50,16 @@ Nothing leaves your machine: the package makes no connection to anything.
 - **Your extract was selected on admission date.** Stays already in progress
   at the start are missing, so early occupancy is too low. The tools say
   so; select stays that overlap the period.
-- **Your times are not real times.** Dates alone are fine for counts at
-  midnight and lengths in days. Hourly occupancy needs real times.
+- **Your times are dates only.** Fine for counts at midnight and lengths
+  in days. Hourly occupancy needs real times.
 - **There is too little history.** A forecast needs four weeks of days; a
   control chart about fifteen points; a seasonal pattern a full year.
 - **You want to know what an intervention would cause.** A forecast or a
   comparison shows what has gone together. `impact` measures what was
   different after a date, not why.
-- **Your attendances have no first-seen time.** `ed` then needs the rota
-  and clinician minutes, and leans on them.
-- **Not built yet:** theatres, waiting lists, clinics.
+- **Your attendances have no first-seen time.** `ed` then leans on the
+  rota and clinician minutes you give.
+- **Not built yet:** theatres, clinics.
 
 ## Start
 

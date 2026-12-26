@@ -746,6 +746,141 @@ for line in course.assumptions[:4]:
 """)
 
 
+# ---- 6. waiting lists -----------------------------------------------------------------------------
+
+start("06_waiting_lists.ipynb")
+md("""
+# Waiting lists
+
+Where will the list be, who on it will have waited too long, and what
+activity would bring it to a target?
+
+The table is one row per pathway: everyone waiting now, and everyone who left
+in the weeks to learn from. This one is made up, patient by patient, from
+known rates.
+""")
+code("""
+%matplotlib inline
+import pandas as pd
+import hospitools as ht
+from hospitools import Scenario
+
+made = ht.synthetic.make_waiting_list(seed=1, scale=0.5)
+made.pathways.tail()
+""")
+md("""
+Four columns do the work.
+
+| Column here | What it is |
+|---|---|
+| `joined` | when the pathway joined this list |
+| `clock_start` | when the wait began, if that was earlier. Time waited is counted from here |
+| `ended` | when it left the list. Empty means still waiting |
+| `outcome` | how it ended. You say which values mean treated; any other ending is a removal |
+
+`period_end` is the date of the extract. Give it: everyone with no end is
+counted as waiting on that day.
+""")
+code("""
+columns = dict(start="joined", clock_start="clock_start", end="ended", outcome="outcome", treated="treated",
+               priority="priority", group="specialty", period_end=made.end)
+
+result = ht.waiting_list(made.pathways, **columns)
+print(result)
+result.plot();
+""")
+md("""
+## Who is about to cross a threshold
+
+Everyone already over, and everyone who will cross in the next 4 and 13 weeks
+if they are not treated first. `thresholds=[18, 52]` is only the default: ask
+for whichever lengths of wait you report.
+""")
+code("""
+result.details["approaching thresholds"]
+""")
+md("""
+## The order patients are really treated in
+
+Nobody is told the order. It is read from the history: of the people waiting
+at each length of wait, what share were treated in a week? Urgent patients
+are picked several times as often as the list as a whole, and routine
+patients more often the longer they have waited.
+
+The forecast keeps two things apart: **how many** are treated in a week, and
+**who** is picked. Changing who is picked never changes how many are treated.
+""")
+code("""
+order = result.details["treatment order"]
+order[order["group"] == "Orthopaedics"].round(3)
+""")
+md("""
+## What would change it
+
+A `Scenario` changes treatments, additions (`admissions`), removals, or the
+order, from a date and for some groups if you say so. `validation` is a
+one-off check of the list that removes a share of it.
+""")
+code("""
+scenarios = [
+    Scenario("a tenth more treatments", treatments=1.1),
+    Scenario("longest first", order="longest first"),
+    Scenario("check the list", validation=0.05),
+    Scenario("more orthopaedics from October", treatments=1.2, groups=["Orthopaedics"], starts="2027-10-01"),
+]
+changed = ht.waiting_list(made.pathways, **columns, scenarios=scenarios)
+changed.details["scenarios"].set_index("scenario").T
+""")
+md("""
+Treating the longest waiters first leaves the size of the list where it was
+and takes the long waits away. It is the same number of treatments, given to
+different people.
+
+## What activity reaches a target
+
+Say what must be true, by when, and how sure you want to be. Here: nobody
+waiting 52 weeks or more by the end of March, eight times in ten.
+""")
+code("""
+plan = ht.waiting_list(made.pathways, **columns, over=52, target=0, by="2028-03-31", confidence=0.8)
+for name in ("target", "chance of meeting the target as now", "treatments per week needed", "more than now",
+             "chance with that many", "treatments per week that would hold the list level",
+             "treatments per week to hold it there afterwards"):
+    print(f"{name}: {plan.headline.get(name)}")
+""")
+md("""
+Three different figures, and they are often confused: the treatments a week
+that stop the list growing, the number that clears the backlog by the date,
+and the number that holds the target once it is met. The table behind them
+is the chance of meeting the target at each level of activity tried.
+""")
+code("""
+plan.details["activity needed"].round(2)
+""")
+md("""
+With the order the history shows, a good deal of extra activity goes to
+people who have not waited long. Ask the same question with the longest
+waiters treated first.
+""")
+code("""
+longest = ht.waiting_list(made.pathways, **columns, over=52, target=0, by="2028-03-31", order="longest first")
+print("as now:       ", plan.headline["treatments per week needed"])
+print("longest first:", longest.headline["treatments per week needed"])
+""")
+md("""
+## What it assumed
+
+Read these before quoting a figure. The one that matters most: the forecast
+carries on the level of the weeks it learned from. It has no season in it,
+and nothing that is planned but has not started.
+""")
+code("""
+for line in plan.assumptions:
+    print("-", line)
+plan.diagnostics()
+""")
+
+
 # ---- write ------------------------------------------------------------------------------------
 
 if __name__ == "__main__":

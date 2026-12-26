@@ -576,3 +576,197 @@ def make_ed(seed: int = 0, days: int = 84, start: str = "2025-04-07", scale: flo
     )
     truth["hours_with_clinician"] = with_clinician  # one for each attendance, in the order of the table: not something a real table has
     return Department(attendances, staff, dict(truth["minutes_with_clinician"]), truth, first, first + pd.Timedelta(days=days))
+
+
+# ---- a waiting list ----------------------------------------------------------------------------
+
+_DEFAULT_LIST_TRUTH: dict[str, Any] = {
+    "additions_per_week": 300.0,
+    "specialties": {"Orthopaedics": 0.5, "General surgery": 0.3, "Ophthalmology": 0.2},  # share of additions
+    # treatments each week as a share of that specialty's additions: under 1 and the list grows
+    "treatments_per_addition": {"Orthopaedics": 0.93, "General surgery": 0.96, "Ophthalmology": 1.0},
+    "priorities": {"urgent": 0.15, "routine": 0.85},
+    "urgent_weight": 8.0,  # how much likelier an urgent patient is to be picked than a routine one who has just joined
+    "weight_per_week_waited": 0.04,  # and how much likelier a routine patient becomes with each week waited
+    "removal_per_week": 0.004,  # the chance each week of leaving the list without treatment
+    "share_joining_with_time_on_the_clock": 0.45,
+    "mean_weeks_already_waited": 8.0,
+    "opening_weeks_of_additions": 20.0,  # the size of the list at the outset, in weeks' worth of additions
+}
+
+
+@dataclass
+class WaitingList:
+    """A generated waiting list, made by picking individual patients for treatment week by week.
+
+    Attributes
+    ----------
+    pathways
+        One row per pathway: when it joined this list (``joined``), when its
+        wait began (``clock_start``, on or before ``joined``), when it ended
+        (``ended``, empty if still waiting), how (``outcome``: ``"treated"``
+        or ``"removed"``), its ``priority`` and its ``specialty``.
+    truth
+        The parameters everything was drawn from, and the treatments done in
+        each week of the period, by specialty.
+    start, end
+        The period covered. ``end`` is the date of the extract: everyone
+        still waiting then has no ``ended``.
+    """
+
+    pathways: pd.DataFrame
+    truth: dict[str, Any] = field(repr=False)
+    start: pd.Timestamp
+    end: pd.Timestamp
+
+    def __repr__(self) -> str:
+        waiting = int(self.pathways["ended"].isna().sum())
+        return f"<synthetic waiting list {self.start.date()} to {self.end.date()}: {len(self.pathways):,} pathways, {waiting:,} waiting at the end>"
+
+
+def make_waiting_list(seed: int = 0, weeks: int = 104, start: str = "2025-04-07", scale: float = 1.0, after: dict | None = None) -> WaitingList:
+    """Generate a waiting list for three specialties, with known rates and a known order of treatment.
+
+    Each week every specialty treats a set number of patients. Who is picked
+    is a draw in which urgent patients are far likelier than routine ones and
+    a routine patient becomes likelier the longer they have waited: the
+    mixture real lists show. Some patients leave untreated. Nearly half join
+    with time already on the clock, as a patient listed for surgery has
+    already waited for a first appointment.
+
+    It is made patient by patient, by different code from ``waiting_list``,
+    so that the tool can be tested against it.
+
+    Parameters
+    ----------
+    seed
+        Same seed, same list.
+    weeks
+        How many weeks the period covers. The list is run for a year before
+        the period so that it starts in an ordinary state.
+    start
+        First day of the period: a Monday, or the Monday before is used.
+    scale
+        Multiplies the size of everything. 0.1 is quick, for tests.
+    after
+        A change that takes hold part-way through, for working out what a
+        scenario should give: ``{"week": 104, "treatments": 1.1}`` does a
+        tenth more treatments from week 104. Also understood:
+        ``"additions"`` (a multiplier), ``"removals"`` (a multiplier) and
+        ``"order"`` (``"longest first"``). The additions, and everything
+        before the change, are the same as without it.
+
+    Examples
+    --------
+    >>> import hospitools as ht
+    >>> made = ht.synthetic.make_waiting_list(seed=1, weeks=60, scale=0.2)
+    >>> list(made.pathways.columns)
+    ['pathway_id', 'joined', 'clock_start', 'ended', 'outcome', 'priority', 'specialty']
+    """
+    seed = whole_number(seed, "seed", minimum=0)
+    weeks = whole_number(weeks, "weeks", minimum=8)
+    if not isinstance(scale, (int, float)) or not 0 < scale < float("inf"):
+        raise ValueError("scale must be a positive number")
+    after = dict(after or {})
+    unknown = sorted(set(after) - {"week", "treatments", "additions", "removals", "order"})
+    if unknown:
+        raise ValueError(f"after= does not understand {unknown}. It takes 'week', 'treatments', 'additions', 'removals' and 'order'")
+    change_at = int(after.get("week", 0)) if after else None
+
+    truth = {key: (dict(value) if isinstance(value, dict) else value) for key, value in _DEFAULT_LIST_TRUTH.items()}
+    truth["additions_per_week"] *= scale
+    first = pd.Timestamp(start).normalize()
+    first -= pd.Timedelta(days=first.day_of_week)
+    run_in = 52
+    week = pd.Timedelta(days=7)
+    origin = first - run_in * week
+    total = run_in + weeks
+    names = list(truth["specialties"])
+
+    arrivals, picking, leaving = (np.random.default_rng([seed, 10 + k]) for k in range(3))
+
+    def people(count, week_start, opening=False):
+        """Draw ``count`` people joining in the week from ``week_start`` (or already waiting at it, for the opening list)."""
+        joined = week_start + pd.to_timedelta(arrivals.uniform(0, 7, count), unit="D")
+        already = np.where(arrivals.random(count) < truth["share_joining_with_time_on_the_clock"],
+                           arrivals.gamma(2.0, truth["mean_weeks_already_waited"] / 2.0, count), 0.0)
+        if opening:  # people on the list at the outset joined some weeks ago
+            joined = week_start - pd.to_timedelta(arrivals.exponential(16.0, count) * 7, unit="D")
+        return pd.DataFrame({
+            "joined": joined,
+            "clock_start": joined - pd.to_timedelta(already * 7, unit="D"),
+            "priority": arrivals.choice(list(truth["priorities"]), size=count, p=list(truth["priorities"].values())),
+            "specialty": arrivals.choice(names, size=count, p=list(truth["specialties"].values())),
+        })
+
+    # everyone who will ever join is drawn first, so that a change made part-way through cannot alter who arrives
+    opening = people(int(round(truth["opening_weeks_of_additions"] * truth["additions_per_week"])), origin, opening=True)
+    counts = arrivals.poisson(truth["additions_per_week"], total)
+    extra = arrivals.poisson(truth["additions_per_week"] * max(float(after.get("additions", 1.0)) - 1.0, 0.0), total)
+    thinned = arrivals.random((total, int(counts.max()) + 1))
+    joining = []
+    for w in range(total):
+        changed = change_at is not None and w - run_in >= change_at
+        batch = people(int(counts[w]), origin + w * week)
+        more = people(int(extra[w]), origin + w * week)
+        if changed and after.get("additions", 1.0) < 1:
+            batch = batch[thinned[w, : len(batch)] < after["additions"]]
+        joining.append(pd.concat([batch, more]) if changed and after.get("additions", 1.0) > 1 else batch)
+    everyone = pd.concat([opening, *joining], ignore_index=True)
+    joins_in = np.r_[np.full(len(opening), -1), np.repeat(np.arange(total), [len(batch) for batch in joining])]
+
+    joined = everyone["joined"].to_numpy()
+    clock = everyone["clock_start"].to_numpy()
+    urgent = (everyone["priority"] == "urgent").to_numpy()
+    specialty = everyone["specialty"].map({name: k for k, name in enumerate(names)}).to_numpy()
+    ended = np.full(len(everyone), np.datetime64("NaT", "ns"), dtype="datetime64[ns]")
+    outcome = np.full(len(everyone), None, dtype=object)
+    waiting = np.zeros(len(everyone), dtype=bool)
+    waiting[joins_in == -1] = True
+    done = np.zeros((total, len(names)), dtype=int)
+
+    for w in range(total):
+        week_start, week_end = (origin + w * week).to_datetime64(), (origin + (w + 1) * week).to_datetime64()
+        changed = change_at is not None and w - run_in >= change_at
+        waiting[joins_in == w] = True
+        here = np.flatnonzero(waiting)
+        # some leave untreated
+        rate = truth["removal_per_week"] * (float(after.get("removals", 1.0)) if changed else 1.0)
+        gone = here[leaving.random(len(here)) < rate]
+        # the rest are in the draw for this week's treatments, specialty by specialty
+        left = np.setdiff1d(here, gone, assume_unique=True)
+        weeks_waited = (week_end - clock[left]) / np.timedelta64(7, "D")
+        weight = np.where(urgent[left], truth["urgent_weight"], 1.0 + truth["weight_per_week_waited"] * weeks_waited)
+        picked = []
+        for k, name in enumerate(names):
+            mean = truth["additions_per_week"] * truth["specialties"][name] * truth["treatments_per_addition"][name]
+            slots = int(picking.poisson(mean * (float(after.get("treatments", 1.0)) if changed else 1.0)))
+            pool = np.flatnonzero(specialty[left] == k)
+            slots = min(slots, len(pool))
+            if slots == 0:
+                continue
+            if changed and after.get("order") == "longest first":
+                chosen = pool[np.argsort(clock[left][pool], kind="stable")[:slots]]
+            else:
+                chosen = picking.choice(pool, size=slots, replace=False, p=weight[pool] / weight[pool].sum())
+            picked.append(left[chosen])
+            done[w, k] = slots
+        picked = np.concatenate(picked) if picked else np.array([], dtype=int)
+        for rows, how in ((gone, "removed"), (picked, "treated")):
+            earliest = np.maximum(joined[rows], week_start)  # nobody leaves before they join
+            ended[rows] = earliest + (week_end - earliest) * leaving.random(len(rows))
+            outcome[rows] = how
+            waiting[rows] = False
+
+    last = first + weeks * week
+    pathways = everyone.assign(ended=ended, outcome=outcome)
+    pathways = pathways[(pathways["ended"].isna() | (pathways["ended"] >= first)) & (pathways["joined"] < last)]
+    pathways = pathways.sort_values("joined", kind="stable", ignore_index=True)
+    for column in ("joined", "clock_start", "ended"):
+        pathways[column] = pathways[column].dt.floor("min")
+    pathways["clock_start"] = pathways["clock_start"].where(pathways["clock_start"] <= pathways["joined"], pathways["joined"])
+    pathways["ended"] = pathways["ended"].where(pathways["ended"].isna() | (pathways["ended"] >= pathways["joined"]), pathways["joined"])
+    pathways.insert(0, "pathway_id", np.arange(1, len(pathways) + 1))
+    pathways = pathways[["pathway_id", "joined", "clock_start", "ended", "outcome", "priority", "specialty"]]
+    truth["treatments_by_week"] = pd.DataFrame(done[run_in:], columns=names).assign(week=first + np.arange(weeks) * week)
+    return WaitingList(pathways=pathways, truth=truth, start=first, end=last)
