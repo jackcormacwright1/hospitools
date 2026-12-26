@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.2 (not yet released)
+## 0.6.2
 
 Four faults found by review of 0.6.1. Two bear on the waiting-list tool that
 comes next.

@@ -1,7 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.6.1 is on PyPI. 0.6.2 is built and waiting to
-be released.
+Status at the time of writing: 0.6.2 is on PyPI.
 
 Two rules shape everything below.
 
@@ -206,7 +205,7 @@ Left out of these on purpose:
 - [x] `data_quality`: empty weeks at either end of a stated period; yes-and-no columns
 - [x] `trajectory`: reaching the target exactly meets it
 
-## 0.6.2: review fixes (built, not yet released)
+## 0.6.2: review fixes (released)
 
 - [x] `impact`: one scale for every fit, so a driver's units decide nothing
 - [x] `trajectory`: the course needed stops at nothing for a list and at 1 for a share
