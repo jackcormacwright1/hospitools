@@ -382,10 +382,11 @@ is judged over, averaged (with weeks, 4 is close to a month). `methods`,
 
 **Gives.** The forecast for the target period with a range; the chance of
 meeting the target on the present course; the gap from the recent level; the
-change needed per week, on a straight course whose average over the target
-period is the target; the biggest move of that kind the history has ever
-shown over the same length of time; and when the forecast first meets the
-target, if it does.
+change needed per week, on a course whose average over the target period is
+the target, and which never goes below nothing for a list or a count, nor
+above 1 for the average of a yes-or-no column; the biggest move of that kind
+the history has shown over the same length of time; and when the forecast
+first meets the target, if it does.
 
 **Needs** enough history to have tested a forecast that far ahead: at least
 twelve weeks more than the distance to the date, and three times the

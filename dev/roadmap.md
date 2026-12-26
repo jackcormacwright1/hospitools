@@ -1,6 +1,7 @@
 # Roadmap
 
-Status at the time of writing: 0.6.1 is on PyPI.
+Status at the time of writing: 0.6.1 is on PyPI. 0.6.2 is built and waiting to
+be released.
 
 Two rules shape everything below.
 
@@ -204,6 +205,17 @@ Left out of these on purpose:
 - [x] `impact`: a driver that changes with the change is refused; one that nearly does fails a check
 - [x] `data_quality`: empty weeks at either end of a stated period; yes-and-no columns
 - [x] `trajectory`: reaching the target exactly meets it
+
+## 0.6.2: review fixes (built, not yet released)
+
+- [x] `impact`: one scale for every fit, so a driver's units decide nothing
+- [x] `trajectory`: the course needed stops at nothing for a list and at 1 for a share
+- [x] `data_quality`: runs of missing weeks of any length
+- [x] `impact`: a series with nothing left over is refused
+
+Carried into 0.7.0 from these two rounds: a list size cannot be negative, a
+share cannot pass 1, and no answer may depend on the units a column is
+recorded in. The waiting-list tool is tested for all three from the start.
 
 ## 0.7.0: waiting lists
 

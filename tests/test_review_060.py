@@ -150,7 +150,10 @@ def test_following_the_course_needed_always_meets_the_target(window, freq, direc
     ahead = r.to_frame().query("kind == 'forecast'")
     assert ahead.needed.tail(window).mean() == pytest.approx(77.0)
     steps = np.diff(np.r_[r.to_frame().query("kind == 'observed'").needed.iloc[-1], ahead.needed])
-    assert np.allclose(steps, steps[0])  # the same change every step, starting from the recent level
+    # For a nonnegative series, the course can run out of patients.
+    recent = r.to_frame().query("kind == 'observed'").needed.iloc[-1]
+    expected = np.maximum(0, recent + steps[0] * np.arange(1, len(ahead) + 1))
+    assert np.allclose(ahead.needed, expected)
     assert r.headline[f"change needed per {'week' if freq == 'W' else 'day'}"] == pytest.approx(steps[0], abs=1e-5)
     assert any("average over the target period equals the target" in line for line in r.assumptions)
 

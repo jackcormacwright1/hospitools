@@ -23,6 +23,44 @@ _DIRECTIONS = ("at least", "at most")
 _ENOUGH_TESTS = 3
 
 
+def _is_share(table: pd.DataFrame, value: str | None, how: str) -> bool:
+    """Whether the series is the average of a yes-or-no column, which can never be above 1."""
+    if how != "mean" or not value:
+        return False
+    column = table[value].dropna()
+    return bool(len(column)) and (pd.api.types.is_bool_dtype(column) or bool(column.isin([0, 1]).all()))
+
+
+def _course(recent: float, target: float, horizon: int, window: int, floor: float | None, ceiling: float | None):
+    """The course from the recent level that meets a target judged as an average over the last ``window`` steps.
+
+    It changes by the same amount each step. A straight line averages to its midpoint over the steps judged, so it
+    ends a little beyond the target; with a window of one it simply ends on it. If that line would pass a limit the
+    series cannot cross (below nothing for a count or a list, above 1 for a share), it stops at the limit and is
+    steeper before it, so that the average over the steps judged is still the target.
+
+    Returns the course, the change each step, and the limit it stops at (None if it stops at none).
+    """
+    steps = np.arange(1, horizon + 1, dtype=float)
+    slope = (target - recent) / (horizon - (window - 1) / 2)
+    straight = recent + slope * steps
+    for limit, way in ((floor, 1.0), (ceiling, -1.0)):
+        # ``way`` turns a ceiling into a floor, so one sum does for both
+        if limit is None or way * (straight[-1] - limit) >= 0 or way * (recent - limit) < 0 or way * (target - limit) < 0:
+            continue
+        above, aim = way * (recent - limit), way * (target - limit)  # heights above the limit
+        judged = steps[horizon - window :]
+        # With the last few judged steps on the limit, only the first k count towards the average. Each k gives the
+        # slope that would then make the average right; the true course is the steepest of them.
+        k = np.arange(1, window + 1, dtype=float)
+        down = float(np.min((aim * window - above * k) / np.cumsum(judged)))
+        course = np.maximum(above + down * steps, 0.0)
+        if aim == 0:
+            course[horizon - window :] = 0.0  # on the limit for the whole of the time judged, exactly
+        return limit + way * course, way * down, limit
+    return straight, slope, None
+
+
 def _plot(result: Result) -> Chart:
     table = result.table
     seen = table[table["kind"] == "observed"]
@@ -113,9 +151,12 @@ def trajectory(
     -------
     Result
         ``.to_frame()`` has the history, the forecast to the date with its
-        range, the target, and the straight course from the recent level whose
-        average over the target period equals the target. ``.details["earlier forecasts"]`` shows how far out
-        forecasts of this length have been.
+        range, the target, and the course from the recent level whose
+        average over the target period equals the target. The course never
+        goes below nothing for a series that has never been negative, nor
+        above 1 for the average of a yes-or-no column.
+        ``.details["earlier forecasts"]`` shows how far out forecasts of this
+        length have been.
 
     Examples
     --------
@@ -183,10 +224,9 @@ def trajectory(
     recent = float(y[-recent_steps:].mean())
     gap = target - recent
     met_now = sign * gap <= 0
-    # A straight line averages to its midpoint over the weeks being judged.
-    # With a one-step window this is just the final point.
-    slope = gap / (horizon - (window - 1) / 2)
-    needed = recent + slope * np.arange(1, horizon + 1)
+    floor = 0.0 if series.never_negative and target >= 0 else None
+    ceiling = 1.0 if _is_share(table, value, series.how) and target <= 1 else None
+    needed, slope, stops_at = _course(recent, target, horizon, window, floor, ceiling)
     smooth = pd.Series(y).rolling(recent_steps).mean().to_numpy()
     moves = sign * (smooth[horizon:] - smooth[:-horizon]) if len(y) > horizon + recent_steps else np.array([])
     moves = moves[~np.isnan(moves)]
@@ -244,7 +284,9 @@ def trajectory(
         "The chance is for the present course. It is not the chance of meeting the target if the plan behind the target "
         "is delivered: for that, put the plan's effect in with changes= in forecast, or compare the change needed with "
         "what the plan is expected to do.",
-        f"The course needed starts at the recent level and changes by the same amount each {unit} so that its average over the target period equals the target. The biggest move over {horizon} {unit}s "
+        f"The course needed starts at the recent level and changes by the same amount each {unit}"
+        + (f", stopping at {stops_at:g} because the series cannot go past it, " if stops_at is not None else " ")
+        + f"so that its average over the target period equals the target. The biggest move over {horizon} {unit}s "
         f"in the history is the largest change, in the direction of the target, between two {recent_steps}-{unit} averages that far apart.",
     ]
     if span_days < 365:

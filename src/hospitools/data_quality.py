@@ -161,17 +161,31 @@ def data_quality(
             right = counts.index[-1] if last_day is None else last_day - last_day.day_of_week * DAY
             every = pd.date_range(left, right, freq=WEEK)
             counts = counts.reindex(every, fill_value=0)
-            usual = counts.rolling(9, center=True, min_periods=3).median()
+            # What is usual for a week is the middle of the weeks around it that have rows in them. Empty weeks are
+            # left out of that, or a run of missing weeks would become the new normal and pass. Where too few weeks
+            # nearby have anything in them, the middle of all the weeks that do is used.
             whole = np.ones(len(counts), dtype=bool)
             whole[0] = (begin if begin is not None else first) <= counts.index[0]  # the first and last weeks may be part-weeks
             whole[-1] &= (finish if finish is not None else last + DAY) >= counts.index[-1] + WEEK
-            thin = whole & (usual.to_numpy() >= 20) & (counts.to_numpy() < _THIN_WEEK * usual.to_numpy())
+            active = counts.where(whole & (counts.to_numpy() > 0))
+            usual = active.rolling(9, center=True, min_periods=3).median()
+            # Weeks are judged only inside the span the table is meant to cover: the stated period, or without one,
+            # from the first ordinary week to the last. A table of stays begins with a thin scatter of long stays
+            # that started months before the rest, building up to the period, and those weeks are missing nothing.
+            inside = np.zeros(len(counts), dtype=bool)
+            if active.notna().sum() >= 3:
+                typical = active.median()
+                ordinary = np.flatnonzero(counts.to_numpy() >= _THIN_WEEK * typical)
+                if len(ordinary):
+                    inside[(0 if begin is not None else ordinary[0]) : (len(counts) if finish is not None else ordinary[-1] + 1)] = True
+                usual = usual.where(~(usual.isna() & inside), typical)
+            thin = whole & inside & (usual.to_numpy() >= 20) & (counts.to_numpy() < _THIN_WEEK * usual.to_numpy())
             weeks = pd.DataFrame({"week": counts.index, "rows": counts.to_numpy(), "usual": usual.to_numpy(), "looks incomplete": thin})
             weeks = weeks[whole].reset_index(drop=True)  # a part-week at either end is not a thin week, and is not shown as one
             listed = ", ".join(f"{w:%Y-%m-%d}" for w in counts.index[thin][:6]) + (f" and {int(thin.sum()) - 6} more" if thin.sum() > 6 else "")
             report(
                 "every week has about the usual number of rows", passed=not thin.any(), rows=int(thin.sum()),
-                bad=f"{int(thin.sum())} weeks have under half the rows of the weeks around them: weeks starting {listed}. If data are "
+                bad=f"{int(thin.sum())} weeks have under half the usual number of rows: weeks starting {listed}. If data are "
                     "missing, every tool reads those weeks as quiet: forecasts are pulled down, spc marks a shift, beds are under-counted.",
                 good=f"{int(whole.sum())} whole weeks, none thin" if (usual >= 20).any() else f"{int(whole.sum())} whole weeks; too few rows a week to tell a thin one",
             )
@@ -347,8 +361,8 @@ def data_quality(
         "Nothing was changed and nothing was left out: this is a report on the table as it was given.",
         "A passed check means that fault was not found, not that the column is right. Whether a ward name or a date is the "
         "true one cannot be told from the table.",
-        "Thin weeks are judged against the weeks around them, so a service that really was quiet (a closure, a strike) is "
-        "marked too. You will know which it was.",
+        "Thin weeks are judged against the weeks around them that have rows in them, so a run of empty weeks cannot "
+        "pass for normal. A service that really was quiet (a closure, a strike) is marked too. You will know which it was.",
         "The checks here are the ones a table can answer for itself. A table can pass them all and still be the wrong "
         "extract: check its totals against a figure you already trust.",
     ]
