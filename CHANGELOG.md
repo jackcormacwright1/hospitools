@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.6.2 (not yet released)
+
+Four faults found by review of 0.6.1. Two bear on the waiting-list tool that
+comes next.
+
+### Fixed
+
+- **`impact`: the units of a driver could still change the conclusion.** A
+  comparator with nothing to do with the series gave a range of -3.4 to 23.4
+  as recorded and 9.3 to 10.7 multiplied by a million, with every check
+  passing. 0.6.1 put the columns on one scale to test whether the step could
+  be told apart, but worked out how sure the step was on the original scale.
+  Every column is now put on one scale once and stays on it. Neither the
+  units nor the zero point of a driver changes anything, and `forecast` and
+  `trajectory` are tested for the same.
+- **`trajectory`: the course needed could go below nothing.** A list of 400
+  with a target of none over the last four of ten weeks was planned through
+  minus 71. The course now stops at nothing for a series that has never been
+  negative, and is steeper before that, so the average over the target
+  period is still the target: the list is cleared by week seven. The same is
+  done at the other end for a share: the average of a yes-or-no column is
+  never planned above 1. A course that reaches neither limit is unchanged.
+- **`data_quality`: a run of missing weeks became the new normal and
+  passed.** With five or more final weeks missing from a year, none was
+  marked. What is usual for a week is now judged from the weeks around it
+  that have rows in them. Runs of any length are marked, at the start, the
+  middle or the end of a stated period, and so are nearly empty weeks inside
+  a run. Weeks are judged only inside the span the table is meant to cover,
+  so the scatter of long stays that leads up to a period is not marked.
+- **`impact`: a series its pattern reproduces exactly gave a range that
+  excluded no difference.** Rounding error was being read as variation. A
+  straight-line plan, or any series with nothing left over, is refused by
+  name.
+
+- **A chart with exactly one marked point raised a NumPy deprecation warning**
+  on matplotlib 3.10 and earlier with NumPy 1.25 or later (`spc` with one
+  signal, `data_quality` with one thin week). The chart was right, but NumPy
+  says the conversion behind the warning will become an error.
+
+### Changed
+
+- In `data_quality`, part-weeks at either end of the table no longer count
+  towards what is usual for the weeks next to them. The `usual` column of
+  `details["rows by week"]` can differ slightly near the ends.
+
 ## 0.6.1
 
 Five faults found by review of 0.6.0. Two of them gave a wrong answer with

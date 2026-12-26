@@ -72,15 +72,24 @@ def _step(y, dates, freq, drivers, left_out, after, span=None):
     apart[np.flatnonzero(left_out), np.arange(apart.shape[1])] = 1.0
     design = np.column_stack([pattern, apart, after.astype(float)])
     moves = np.diff(np.column_stack([design, y]), axis=0)
-    # The step has to move in some way the other terms do not. If a driver (or anything else in the model) changes at
-    # the same moment and at no other, the two cannot be told apart, and how the driver happens to be coded would
-    # decide the answer. Columns are put on one scale first so that the coding cannot hide it.
+    # Every column is put on one scale, once, and stays on it for every fit below. The units a driver is recorded in
+    # then decide nothing: not whether it can be told apart from the step, and not how sure the step is.
+    size = np.linalg.norm(moves[:, :-1], axis=0)
+    scale = np.where(size > 0, size, 1.0)
+    moves[:, :-1] /= scale
     terms = moves[:, :-1]
-    size = np.linalg.norm(terms, axis=0)
-    terms = terms / np.where(size > 0, size, 1.0)
+    # The step has to move in some way the other terms do not. If a driver (or anything else in the model) changes at
+    # the same moment and at no other, the two cannot be told apart.
     others = terms[:, :-1]  # with under a year of weekly data there may be none, and older NumPy cannot rank an empty table
     if np.linalg.matrix_rank(terms) == (np.linalg.matrix_rank(others) if others.shape[1] else 0):
         return {"freedom": 0, "confounded": True}
+    # A series the pattern reproduces exactly leaves only rounding error behind, and rounding error is not variation
+    # to judge a step against. Looked for before anything is fitted to it.
+    if moves.shape[0] - np.linalg.matrix_rank(terms) >= 10:
+        target = moves[:, -1]
+        exactly, *_ = np.linalg.lstsq(terms, target, rcond=None)
+        if np.linalg.norm(target - terms @ exactly) <= np.finfo(float).eps * max(terms.shape) * np.linalg.norm(target):
+            return {"freedom": 0, "exact": True}
     tried = {}
 
     def try_at(place: int):
@@ -107,7 +116,11 @@ def _step(y, dates, freq, drivers, left_out, after, span=None):
     for place in (centre - 2, centre - 1, centre + 1, centre + 2):
         try_at(place)
     _, wander, coefficients, terms, scatter, freedom = max((v for v in tried.values() if v is not None), key=lambda v: v[0])
-    error = float(np.sqrt(scatter * np.linalg.pinv(terms.T @ terms)[-1, -1]))
+    # The step's standard error is read off the terms themselves. Multiplying them together first, as the textbook
+    # formula does, squares any difference in scale between columns and can lose the step altogether.
+    inverse = np.linalg.pinv(terms, rcond=max(terms.shape) * np.finfo(float).eps)
+    error = float(np.sqrt(scatter) * np.linalg.norm(inverse[-1])) / scale[-1]
+    coefficients = coefficients / scale  # back in the units the columns came in
 
     def own(others: np.ndarray) -> float:
         """The share of the step's movement that the other terms cannot reproduce."""
