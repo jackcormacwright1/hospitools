@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.6.3 is on PyPI; 0.7.0 is built and waiting to be released.
+Status at the time of writing: 0.7.0 is on PyPI.
 
 Two rules shape everything below.
 
@@ -228,7 +228,7 @@ Carried into 0.7.0 from these rounds: a list size cannot be negative, a
 share cannot pass 1, and no answer may depend on the units a column is
 recorded in. The waiting-list tool is tested for all three from the start.
 
-## 0.7.0: waiting lists (built, not yet released)
+## 0.7.0: waiting lists (released)
 
 - [x] `waiting_list`: the list rolled forward by weeks waited, from one row per pathway, with two dates (joined the list, clock started)
 - [x] The order of treatment learned from exposure (treated ÷ waiting at each length of wait), and used only to share out a number of treatments that is fixed separately
