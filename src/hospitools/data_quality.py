@@ -155,12 +155,16 @@ def data_quality(
         week_of = monday_of(dated[(dated >= (begin if begin is not None else first)) & (dated < (finish if finish is not None else last + DAY))])
         counts = week_of.value_counts().sort_index()
         if len(counts):
-            every = pd.date_range(counts.index[0], counts.index[-1], freq=WEEK)
+            # Explicit extract bounds can include whole weeks with no records.
+            left = counts.index[0] if begin is None else begin.normalize() - begin.day_of_week * DAY
+            last_day = None if finish is None else (finish - pd.Timedelta(1, unit="ns")).normalize()
+            right = counts.index[-1] if last_day is None else last_day - last_day.day_of_week * DAY
+            every = pd.date_range(left, right, freq=WEEK)
             counts = counts.reindex(every, fill_value=0)
             usual = counts.rolling(9, center=True, min_periods=3).median()
             whole = np.ones(len(counts), dtype=bool)
             whole[0] = (begin if begin is not None else first) <= counts.index[0]  # the first and last weeks may be part-weeks
-            whole[-1] = (finish if finish is not None else last + DAY) >= counts.index[-1] + WEEK
+            whole[-1] &= (finish if finish is not None else last + DAY) >= counts.index[-1] + WEEK
             thin = whole & (usual.to_numpy() >= 20) & (counts.to_numpy() < _THIN_WEEK * usual.to_numpy())
             weeks = pd.DataFrame({"week": counts.index, "rows": counts.to_numpy(), "usual": usual.to_numpy(), "looks incomplete": thin})
             weeks = weeks[whole].reset_index(drop=True)  # a part-week at either end is not a thin week, and is not shown as one
@@ -307,6 +311,8 @@ def data_quality(
     if value:
         raw = table[value]
         numbers = pd.to_numeric(raw, errors="coerce") if not pd.api.types.is_datetime64_any_dtype(raw) else pd.Series(np.nan, index=raw.index)
+        if pd.api.types.is_bool_dtype(numbers):
+            numbers = numbers.astype(float)
         not_numbers = numbers.isna() & raw.notna()
         report(f"every value in {value!r} is a number", not_numbers, f"{int(not_numbers.sum())} values are not numbers. forecast, spc and compare refuse the column.", "all numbers")
         absent = raw.isna()

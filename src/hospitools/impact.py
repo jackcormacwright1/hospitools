@@ -29,6 +29,7 @@ from hospitools.results import Check, Result
 _MIN_BEFORE = {"h": 336, "D": 28, "W": 8}  # fewer steps than this before a change and there is no "before" to speak of
 _MIN_AFTER = {"h": 168, "D": 14, "W": 4}  # fewer steps than this after a change is too soon to judge it
 _MOST_PLACEBOS = 6
+_OWN = 0.25  # the share of the step's own movement that drivers must leave, or the two cannot really be told apart
 
 
 _WANDER = np.r_[0.0, np.logspace(-6, 2, 17)]  # how far the level may wander each step, against the scatter around it
@@ -71,6 +72,15 @@ def _step(y, dates, freq, drivers, left_out, after, span=None):
     apart[np.flatnonzero(left_out), np.arange(apart.shape[1])] = 1.0
     design = np.column_stack([pattern, apart, after.astype(float)])
     moves = np.diff(np.column_stack([design, y]), axis=0)
+    # The step has to move in some way the other terms do not. If a driver (or anything else in the model) changes at
+    # the same moment and at no other, the two cannot be told apart, and how the driver happens to be coded would
+    # decide the answer. Columns are put on one scale first so that the coding cannot hide it.
+    terms = moves[:, :-1]
+    size = np.linalg.norm(terms, axis=0)
+    terms = terms / np.where(size > 0, size, 1.0)
+    others = terms[:, :-1]  # with under a year of weekly data there may be none, and older NumPy cannot rank an empty table
+    if np.linalg.matrix_rank(terms) == (np.linalg.matrix_rank(others) if others.shape[1] else 0):
+        return {"freedom": 0, "confounded": True}
     tried = {}
 
     def try_at(place: int):
@@ -92,13 +102,26 @@ def _step(y, dates, freq, drivers, left_out, after, span=None):
         try_at(place)
     found = {place: value for place, value in tried.items() if value is not None}
     if not found:
-        return {"freedom": 0}
+        return {"freedom": 0, "exact": moves.shape[0] - np.linalg.matrix_rank(terms) >= 10}
     centre = max(found, key=lambda place: found[place][0])
     for place in (centre - 2, centre - 1, centre + 1, centre + 2):
         try_at(place)
     _, wander, coefficients, terms, scatter, freedom = max((v for v in tried.values() if v is not None), key=lambda v: v[0])
     error = float(np.sqrt(scatter * np.linalg.pinv(terms.T @ terms)[-1, -1]))
+
+    def own(others: np.ndarray) -> float:
+        """The share of the step's movement that the other terms cannot reproduce."""
+        step = terms[:, -1]
+        fitted_by_others, *_ = np.linalg.lstsq(others, step, rcond=None)
+        return float(np.sum((step - others @ fitted_by_others) ** 2) / np.sum(step**2))
+
+    crowded = 1.0  # how much of the step's own movement is left once the drivers are in, against without them
+    if drivers is not None:
+        apart_from_drivers = [i for i in range(terms.shape[1] - 1) if not pattern.shape[1] - drivers.shape[1] <= i < pattern.shape[1]]
+        without = own(terms[:, apart_from_drivers])
+        crowded = own(terms[:, :-1]) / without if without > 0 else 0.0
     return {
+        "crowded": crowded,
         "step": float(coefficients[-1]),
         "error": error,
         "freedom": freedom,
@@ -181,7 +204,9 @@ def impact(
         A table of outside numbers that move the series and were not touched
         by the change, with a value for every step before and after it: the
         same measure at another site, temperature. They are allowed for, so
-        that a rise everywhere is not read as the change.
+        that a rise everywhere is not read as the change. A driver that
+        changes on the date of the change and at no other time is refused:
+        the two cannot be told apart.
     drivers_when
         Name of the date column in ``drivers``. Defaults to the same as ``when``.
 
@@ -237,6 +262,20 @@ def impact(
     ordinary = _apply_holidays(y, counts, effects, series.never_negative, undo=True)  # holidays taken out
 
     fitted = _step(ordinary, dates, freq, outside, left_out, after)
+    if fitted.get("confounded"):
+        raise ColumnError(
+            "the change cannot be told apart from "
+            + ("a driver" if outside is not None else "the rest of the model")
+            + f": something else in the model moves on {_when(moment, freq)} and at no other time, so the data cannot say how much "
+            "of the difference belongs to which. "
+            + ("If a driver is a second change made on the same date, leave it out: the answer is then the two together, "
+               "which is all these data can give" if outside is not None else "Give more history either side of the change")
+        )
+    if fitted.get("exact"):
+        raise ColumnError(
+            "the series follows its pattern exactly, with nothing left over, so there is no ordinary variation to judge "
+            "a difference against. This usually means the numbers are a plan or a formula and not a record of what happened"
+        )
     if fitted["freedom"] < 10:
         raise ColumnError(
             f"{len(dates)} {unit}s is too few to fit the weekly pattern and a step and have anything left to judge the step "
@@ -379,6 +418,15 @@ def impact(
             + ("" if not placebo_fails else ": the series moves in ways the model does not capture (a trend, a season that is not "
                "smooth, a run of unusual weeks), so the real range is too narrow. See details['placebo tests']"),
         ),
+        *([Check(
+            "the change can be told apart from the drivers",
+            fitted["crowded"] >= _OWN,
+            f"{fitted['crowded']:.0%} of what marks out the change is left once the drivers are allowed for"
+            + ("" if fitted["crowded"] >= _OWN else
+               ": a driver moves at almost the same time as the change and hardly at any other, so the data can barely say "
+               "which of the two did what. The range is far wider than it would be without that driver, and the figure "
+               "in the middle of it means little"),
+        )] if outside is not None else []),
         Check(
             "no long gaps in the data",
             not gap_matters,

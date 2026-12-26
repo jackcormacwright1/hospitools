@@ -113,8 +113,8 @@ def trajectory(
     -------
     Result
         ``.to_frame()`` has the history, the forecast to the date with its
-        range, the target, and the straight course from the recent level to
-        the target. ``.details["earlier forecasts"]`` shows how far out
+        range, the target, and the straight course from the recent level whose
+        average over the target period equals the target. ``.details["earlier forecasts"]`` shows how far out
         forecasts of this length have been.
 
     Examples
@@ -175,15 +175,18 @@ def trajectory(
         point, lower, upper = (np.clip(a, 0, None) for a in (point, lower, upper))
     central = float(point[judged].mean())
     reach = quantile * usual
-    above = _ahead.t_cdf((central - target) / usual, count) if usual > 0 else float(central >= target)
-    chance = above if direction == "at least" else 1 - above
     sign = 1.0 if direction == "at least" else -1.0
+    margin = sign * (central - target)
+    chance = _ahead.t_cdf(margin / usual, count) if usual > 0 else float(margin >= 0)
 
     recent_steps = max(window, _ahead.RECENT[freq])
     recent = float(y[-recent_steps:].mean())
     gap = target - recent
     met_now = sign * gap <= 0
-    needed = recent + gap * np.arange(1, horizon + 1) / horizon
+    # A straight line averages to its midpoint over the weeks being judged.
+    # With a one-step window this is just the final point.
+    slope = gap / (horizon - (window - 1) / 2)
+    needed = recent + slope * np.arange(1, horizon + 1)
     smooth = pd.Series(y).rolling(recent_steps).mean().to_numpy()
     moves = sign * (smooth[horizon:] - smooth[:-horizon]) if len(y) > horizon + recent_steps else np.array([])
     moves = moves[~np.isnan(moves)]
@@ -208,7 +211,7 @@ def trajectory(
         "forecast range": _ahead.span(max(central - reach, 0.0) if series.never_negative else central - reach, central + reach),
         "chance of meeting the target": round(chance, 2),
         "gap between the recent level and the target": round(gap, 4),
-        f"change needed per {unit}": round(gap / horizon, 5),
+        f"change needed per {unit}": round(slope, 5),
         f"biggest move that way over {horizon} {unit}s in the history": round(biggest, 4),
         "forecast first meets the target": first_met,
     }
@@ -241,7 +244,7 @@ def trajectory(
         "The chance is for the present course. It is not the chance of meeting the target if the plan behind the target "
         "is delivered: for that, put the plan's effect in with changes= in forecast, or compare the change needed with "
         "what the plan is expected to do.",
-        f"The course needed is a straight line from the recent level to the target. The biggest move over {horizon} {unit}s "
+        f"The course needed starts at the recent level and changes by the same amount each {unit} so that its average over the target period equals the target. The biggest move over {horizon} {unit}s "
         f"in the history is the largest change, in the direction of the target, between two {recent_steps}-{unit} averages that far apart.",
     ]
     if span_days < 365:

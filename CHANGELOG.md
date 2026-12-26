@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.6.1 (not yet released)
+
+Five faults found by review of 0.6.0. Two of them gave a wrong answer with
+every check passing.
+
+### Fixed
+
+- **`trajectory`: following the course needed missed the target.** The change
+  needed each step was the gap divided by the number of steps to the date,
+  which reaches the target only in the last step. A target judged over a
+  window is judged on an average, so that course fell short: with a four-week
+  window it averaged 56.85% against a target of 57%. The course now changes
+  by the same amount each step so that its average over the target period is
+  the target. `change needed per ...` is a little larger whenever `window` is
+  more than 1, and unchanged when it is 1. The chance of meeting the target
+  was not affected.
+- **`impact`: a driver that changed on the date of the change gave an answer
+  decided by the driver's units.** Recorded as 0 and 1 the difference came
+  out as 24.8; as 0 and 100, 0.005; the truth was 50, and every check passed.
+  The two cannot be told apart from the data, and this is now refused by
+  name. A driver that moves at nearly the same time is still worked out, but
+  a new check, "the change can be told apart from the drivers", fails when
+  the driver leaves under a quarter of what marks out the change.
+- **`data_quality`: a whole week with no rows at the start or end of the
+  period passed.** With `period_start` and `period_end` given, every week of
+  the period is now looked at, including those with nothing in them. Without
+  them a table cannot show that it should have begun earlier or run on
+  later, and the guide says so.
+- **`data_quality`: a column of `True` and `False` given as `value=` raised a
+  NumPy error.** It is read as ones and noughts, as the other tools read it.
+- **`trajectory`: with no forecast error, a forecast exactly on the target
+  counted as a miss for `"at most"`.** A constant list of 400 against "at
+  most 400" gave a chance of 0. Reaching the target meets it, in both
+  directions.
+
+### Changed
+
+- `impact` refuses a series that follows its pattern exactly, with nothing
+  left over. It used to say there were too few weeks.
+
 ## 0.6.0
 
 Three tools for questions an analyst is asked every month, and a less tidy

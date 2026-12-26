@@ -358,7 +358,8 @@ if the season matters.
 **Will not work when**
 - something else changed at about the same time. The difference is
   everything that was different after the date, and nothing can separate two
-  things that began together;
+  things that began together. A driver that changes on the same date is
+  refused for that reason;
 - the series was already rising or falling and there are under two years of
   data, so no trend can be fitted. The placebo tests fail; believe them;
 - the months after the change were never seen before it. Checked;
@@ -381,7 +382,8 @@ is judged over, averaged (with weeks, 4 is close to a month). `methods`,
 
 **Gives.** The forecast for the target period with a range; the chance of
 meeting the target on the present course; the gap from the recent level; the
-change needed per week; the biggest move of that kind the history has ever
+change needed per week, on a straight course whose average over the target
+period is the target; the biggest move of that kind the history has ever
 shown over the same length of time; and when the forecast first meets the
 target, if it does.
 
@@ -420,5 +422,7 @@ not numbers or lie far outside the rest. `.plot()` draws rows by week.
 - the table is the wrong extract but a tidy one. Nothing here can tell;
   check a total against a figure you already trust;
 - a quiet week was really quiet. It is marked as thin all the same;
+- weeks are missing from the start or the end and no period was given. Say
+  what the table should cover with `period_start` and `period_end`;
 - the fault is in what a value means (a ward code reused, a changed
   definition) and not in its form.
