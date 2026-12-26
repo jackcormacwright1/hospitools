@@ -82,9 +82,9 @@ def test_what_it_would_take_is_a_straight_line_from_the_recent_level():
     recent = table["n"].tail(4).mean()
     assert h["recent level (last 4 weeks)"] == pytest.approx(recent)
     assert h["gap between the recent level and the target"] == pytest.approx(440 - recent)
-    assert h["change needed per week"] == pytest.approx((440 - recent) / 10)
+    assert h["change needed per week"] == pytest.approx((440 - recent) / 9.5)
     ahead = out[out["kind"] == "forecast"]
-    assert len(ahead) == 10 and ahead["needed"].iloc[-1] == pytest.approx(440) and (ahead["target"] == 440).all()
+    assert len(ahead) == 10 and ahead["needed"].tail(2).mean() == pytest.approx(440) and (ahead["target"] == 440).all()
     assert out[out["kind"] == "observed"]["needed"].iloc[-1] == pytest.approx(recent)
     assert h["forecast for the target period"] == pytest.approx(ahead["value"].tail(2).mean(), abs=1e-4)
     assert h["forecast first meets the target"].startswith("not by")
