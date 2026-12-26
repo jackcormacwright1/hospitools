@@ -117,7 +117,9 @@ def _draw_matplotlib(chart: Chart, colours, ax):
             ax.fill_between(layer.x, layer.lower, layer.upper, color=colour, alpha=0.2, linewidth=0, label=layer.label)
         elif layer.kind == "points":
             y, low, high = (np.asarray(v, dtype=float) for v in (layer.y, layer.lower, layer.upper))
-            ax.errorbar(list(layer.x), y, yerr=[y - low, high - y], fmt="o", color=colour, markersize=7, linewidth=2,
+            # one table of two rows, not a list of two arrays: with a single point, older matplotlib reads the list's
+            # first item as a number and NumPy warns that it will stop allowing that
+            ax.errorbar(list(layer.x), y, yerr=np.vstack([y - low, high - y]), fmt="o", color=colour, markersize=7, linewidth=2,
                         capsize=4, label=layer.label)
             if all(other.kind == "points" for other in chart.layers):  # room either side of a few dots; lines set their own span
                 ax.margins(x=0.5 / max(len(y), 1) + 0.1)

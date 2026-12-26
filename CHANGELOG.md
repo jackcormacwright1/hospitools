@@ -34,6 +34,11 @@ comes next.
   straight-line plan, or any series with nothing left over, is refused by
   name.
 
+- **A chart with exactly one marked point raised a NumPy deprecation warning**
+  on matplotlib 3.10 and earlier with NumPy 1.25 or later (`spc` with one
+  signal, `data_quality` with one thin week). The chart was right, but NumPy
+  says the conversion behind the warning will become an error.
+
 ### Changed
 
 - In `data_quality`, part-weeks at either end of the table no longer count
