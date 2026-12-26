@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.6.3 (not yet released)
+
+Two faults found by review of 0.6.2, and the same two looked for in the other
+tools.
+
+### Fixed
+
+- **`trajectory` could report a chance below 0 or above 1.** A list of about
+  12,000 against a target of 400 gave -172% for "at most" and 272% for "at
+  least", with every check passing. The area under Student's t was added up
+  on a grid that became too coarse when the target was very far from the
+  forecast. It is now added up over an angle, by Simpson's rule, and agrees
+  with the exact formulas for 2 and 3 degrees of freedom to 15 figures. The
+  range in `impact` and `trajectory` rests on the same sum.
+- **A share could be forecast above 100%.** The average of a yes-or-no
+  column, four years rising towards 100%, was forecast at 100.56% with a
+  range to 102%, in `forecast` and in `trajectory`. A share is now held
+  between 0 and 1 in the forecast, its intervals and the planning figure,
+  and in the forecasts made to test each method, so a method is judged on
+  what it would really have said.
+- **`trajectory` accepted `target=95` for a yes-or-no column.** It is
+  refused, and the message says `target=0.95` was probably meant.
+- **`impact` drew the expected line for a share above 1**, and **`spc` drew
+  the upper limit for a yes-or-no average above 1.** Both stop at 1. `impact`
+  has a new check, shown only for a share, that fails when what it says
+  would have been expected is itself above 1 or below 0.
+
+### Changed
+
+- In `trajectory`, what cannot be otherwise is no longer left to a sum. A
+  share is "at most 1" and "at least 0" with a chance of 1, and a series that
+  has never been negative is "at least 0" with a chance of 1.
+
+A share is recognised only when every value in the column is True or False,
+or 0 or 1. A percentage held as a number out of a hundred is not: nothing in
+the numbers says that 90 is a percentage and not a count.
+
 ## 0.6.2
 
 Four faults found by review of 0.6.1. Two bear on the waiting-list tool that

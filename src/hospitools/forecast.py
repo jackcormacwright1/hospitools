@@ -22,7 +22,7 @@ import pandas as pd
 from hospitools.calendars import holiday_groups
 from hospitools.charts import Chart, Layer
 from hospitools._core import monday_of, read_intervals, record_settings, steps, whole_weeks
-from hospitools.columns import MISSING_GROUP, ColumnError, as_moment, refuse_group_called_all, copied_rows_check, finite_numbers, resolve_columns, whole_number
+from hospitools.columns import MISSING_GROUP, ColumnError, as_moment, is_share as _is_share, refuse_group_called_all, copied_rows_check, finite_numbers, resolve_columns, whole_number
 from hospitools.results import Check, Result
 
 _SEASON = {"h": 168, "D": 7, "W": 1}  # how many steps before the weekly pattern repeats
@@ -340,6 +340,16 @@ def _resolve_methods(methods):
 
 
 def _run(name, y, dates, future, ctx):
+    """Run one method, holding a share between nothing and all of them.
+
+    The limit is applied here, so that a forecast made to test a method and the forecast that is reported are held
+    in the same way, and a method is judged on what it would really have said.
+    """
+    values = _unbounded_run(name, y, dates, future, ctx)
+    return np.clip(values, 0.0, 1.0) if ctx.get("share") else values
+
+
+def _unbounded_run(name, y, dates, future, ctx):
     """Run one method, taking holidays out of the history first and putting them back into the forecast."""
     groups, freq = ctx["groups"], ctx["freq"]
     if not groups or (name == "prophet" and freq == "D"):  # Prophet handles daily holidays itself
@@ -921,6 +931,7 @@ def forecast(
         ctx["drivers"] = _read_drivers(drivers, drivers_when, when, freq, dates, future)
     elif drivers_when is not None:
         raise ValueError("drivers_when names the date column of a drivers table, and no drivers table was given")
+    ctx["share"] = _is_share(table, value, how)
     supplied_drivers = [] if ctx["drivers"] is None else list(ctx["drivers"].columns)
     learned, stated = _read_changes(changes, dates, future, freq)
     if len(learned.columns):
@@ -986,7 +997,8 @@ def forecast(
         widens = False
     lower, upper, plan = point + low, point + high, point + plan_shift
     if never_negative:
-        point, lower, upper, plan = (np.clip(a, 0, None) for a in (point, lower, upper, plan))
+        ceiling = 1.0 if ctx["share"] else None
+        point, lower, upper, plan = (np.clip(a, 0, ceiling) for a in (point, lower, upper, plan))
 
     observed = pd.DataFrame({"time": dates, "kind": "observed", "value": y, "lower": np.nan, "upper": np.nan})
     ahead = pd.DataFrame({"time": future, "kind": "forecast", "value": point, "lower": lower, "upper": upper})
@@ -1110,6 +1122,12 @@ def forecast(
         assumptions.append(f"{info['undated']} rows had no date and were left out.")
     if never_negative:
         assumptions.append("The history is never negative, so forecasts and intervals are held at zero or above.")
+
+    if ctx["share"]:
+        assumptions.append(
+            "The series is the average of a yes-or-no column, so it is a share: forecasts, intervals and the planning "
+            "figure are held between 0 and 1, when methods are tested as well as in the forecast itself."
+        )
 
     gap = info["longest_gap"]
     mostly_empty = gap > max(_LONG_GAP[freq], len(y) // 4)  # a quarter of the history with nothing in it, in one stretch

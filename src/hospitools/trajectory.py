@@ -15,20 +15,12 @@ import pandas as pd
 from hospitools import _ahead
 from hospitools._core import record_settings
 from hospitools.charts import Chart, Layer
-from hospitools.columns import ColumnError, as_moment, copied_rows_check, whole_number
+from hospitools.columns import ColumnError, as_moment, copied_rows_check, is_share, whole_number
 from hospitools.forecast import _LONG_GAP, _run, _spread, _when
 from hospitools.results import Check, Result
 
 _DIRECTIONS = ("at least", "at most")
 _ENOUGH_TESTS = 3
-
-
-def _is_share(table: pd.DataFrame, value: str | None, how: str) -> bool:
-    """Whether the series is the average of a yes-or-no column, which can never be above 1."""
-    if how != "mean" or not value:
-        return False
-    column = table[value].dropna()
-    return bool(len(column)) and (pd.api.types.is_bool_dtype(column) or bool(column.isin([0, 1]).all()))
 
 
 def _course(recent: float, target: float, horizon: int, window: int, floor: float | None, ceiling: float | None):
@@ -182,6 +174,15 @@ def trajectory(
     series = _ahead.read_series(table, when, value, how, freq, name, period_start, period_end)
     y, dates, unit, step = series.y, series.dates, series.unit, series.step
 
+    share = is_share(table, value, series.how)
+    if share and not 0 <= target <= 1:
+        raise ColumnError(
+            f"target={target:g} cannot be met or missed: {value!r} is a yes-or-no column, so its average is a share between "
+            f"0 and 1. For {target:g}%, give target={target / 100:g}"
+            if 1 < target <= 100 else
+            f"target={target:g} cannot be met or missed: {value!r} is a yes-or-no column, so its average is a share between 0 and 1"
+        )
+    ceiling = 1.0 if share else None
     horizon = int((deadline - dates[-1]) // step)  # steps after the history that start on or before the date
     if horizon < 1:
         raise ColumnError(
@@ -194,6 +195,7 @@ def trajectory(
         )
     future = pd.date_range(dates[-1] + step, periods=horizon, freq=step)
     ctx = _ahead.context(series, dates, future, holidays, drivers, drivers_when, when)
+    ctx["share"] = share
     tests = _ahead.backtest(y, dates, horizon, names, ctx)
     if tests is None:
         raise ColumnError(
@@ -213,19 +215,25 @@ def trajectory(
     each = _spread(tests.errors[method])
     lower, upper = point - quantile * each, point + quantile * each
     if series.never_negative:
-        point, lower, upper = (np.clip(a, 0, None) for a in (point, lower, upper))
+        point, lower, upper = (np.clip(a, 0, ceiling) for a in (point, lower, upper))
     central = float(point[judged].mean())
     reach = quantile * usual
     sign = 1.0 if direction == "at least" else -1.0
     margin = sign * (central - target)
     chance = _ahead.t_cdf(margin / usual, count) if usual > 0 else float(margin >= 0)
 
+    # What cannot be otherwise is not left to a sum: a share is always at least 0 and at most 1, and a series that
+    # has never been negative is taken, here as everywhere else in the package, never to be.
+    if (direction == "at least" and target <= 0 and series.never_negative) or (direction == "at most" and target >= 1 and share):
+        chance = 1.0
+    elif direction == "at most" and target < 0 and series.never_negative:
+        chance = 0.0
+
     recent_steps = max(window, _ahead.RECENT[freq])
     recent = float(y[-recent_steps:].mean())
     gap = target - recent
     met_now = sign * gap <= 0
     floor = 0.0 if series.never_negative and target >= 0 else None
-    ceiling = 1.0 if _is_share(table, value, series.how) and target <= 1 else None
     needed, slope, stops_at = _course(recent, target, horizon, window, floor, ceiling)
     smooth = pd.Series(y).rolling(recent_steps).mean().to_numpy()
     moves = sign * (smooth[horizon:] - smooth[:-horizon]) if len(y) > horizon + recent_steps else np.array([])
@@ -241,6 +249,8 @@ def trajectory(
     out = pd.concat([observed, ahead], ignore_index=True)
 
     judged_from, judged_to = _when(future[horizon - window], freq), _when(future[-1], freq)
+    low = max(central - reach, 0.0) if series.never_negative else central - reach
+    high = min(central + reach, 1.0) if share else central + reach
     headline = {
         "series": series.label,
         "target": f"{direction} {target:g}",
@@ -248,7 +258,7 @@ def trajectory(
         "method": method,
         f"recent level (last {recent_steps} {unit}s)": round(recent, 4),
         "forecast for the target period": round(central, 4),
-        "forecast range": _ahead.span(max(central - reach, 0.0) if series.never_negative else central - reach, central + reach),
+        "forecast range": _ahead.span(low, high),
         "chance of meeting the target": round(chance, 2),
         "gap between the recent level and the target": round(gap, 4),
         f"change needed per {unit}": round(slope, 5),
@@ -289,6 +299,12 @@ def trajectory(
         + f"so that its average over the target period equals the target. The biggest move over {horizon} {unit}s "
         f"in the history is the largest change, in the direction of the target, between two {recent_steps}-{unit} averages that far apart.",
     ]
+    if share:
+        assumptions.append(
+            "The series is the average of a yes-or-no column, so it is a share: the forecast and its range are held "
+            "between 0 and 1. Close to either end the chance is rougher than elsewhere, because a share has less room to "
+            "miss on one side than the other and the sum treats both sides alike."
+        )
     if span_days < 365:
         assumptions.append("Less than a year of history, so no annual cycle could be allowed for.")
     if ctx["groups"]:
