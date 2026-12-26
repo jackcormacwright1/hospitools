@@ -1,7 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.6.2 is on PyPI. 0.6.3 is built and waiting to
-be released.
+Status at the time of writing: 0.6.3 is on PyPI.
 
 Two rules shape everything below.
 
@@ -213,7 +212,7 @@ Left out of these on purpose:
 - [x] `data_quality`: runs of missing weeks of any length
 - [x] `impact`: a series with nothing left over is refused
 
-## 0.6.3: review fixes (built, not yet released)
+## 0.6.3: review fixes (released)
 
 - [x] A chance is always between 0 and 1
 - [x] A share is held between 0 and 1 in `forecast`, `trajectory`, `impact` and `spc`

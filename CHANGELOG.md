@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.3 (not yet released)
+## 0.6.3
 
 Two faults found by review of 0.6.2, and the same two looked for in the other
 tools.
