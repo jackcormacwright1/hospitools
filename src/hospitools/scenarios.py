@@ -13,7 +13,9 @@ import pandas as pd
 from hospitools.columns import as_moment
 
 # what each field changes, in the words of dev/core-conventions.md
-KINDS = {"admissions": "demand", "stay": "duration", "long_stay": "duration", "divert": "routing", "staff": "capacity", "capacity": "capacity"}
+KINDS = {"admissions": "demand", "stay": "duration", "long_stay": "duration", "divert": "routing", "staff": "capacity", "capacity": "capacity",
+         "treatments": "treatments", "removals": "removals", "validation": "removals", "order": "order"}
+ORDERS = ("as now", "longest first", "priority then longest")
 
 
 @dataclass(frozen=True)
@@ -59,6 +61,21 @@ class Scenario:
         on duty can see in an hour. ``1.1`` is a tenth more at every hour;
         24 numbers are the multiplier at each hour of the day. Use it where
         you know the capacity and not the headcount.
+    treatments
+        For ``waiting_list``: multiplies the treatments done each week. 1.1
+        is a tenth more. (``admissions`` multiplies additions to the list.)
+    removals
+        For ``waiting_list``: multiplies the rate at which people leave the
+        list without being treated.
+    validation
+        For ``waiting_list``: a one-off check of the list that removes this
+        share of everyone waiting, on the date in ``starts`` or at the
+        beginning. 0.05 removes one in twenty.
+    order
+        For ``waiting_list``: who is treated first. ``"as now"`` keeps the
+        order the history shows, ``"longest first"`` treats strictly by time
+        waited, ``"priority then longest"`` takes the most urgent first and
+        the longest waiters within each priority.
 
     Examples
     --------
@@ -80,6 +97,10 @@ class Scenario:
     ends: str | pd.Timestamp | None = None
     staff: float | tuple | None = None
     capacity: float | tuple | None = None
+    treatments: float = 1.0
+    removals: float = 1.0
+    validation: float = 0.0
+    order: str | None = None
     _parts: tuple = field(default=(), repr=False, compare=False)
 
     def __post_init__(self):
@@ -127,6 +148,16 @@ class Scenario:
                 )
             hours = tuple(float(v) for v in hours)
             object.__setattr__(self, "capacity", None if all(v == 1 for v in hours) else hours[0] if len(set(hours)) == 1 else hours)
+        for label in ("treatments", "removals"):
+            value = getattr(self, label)
+            if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)) or not 0 <= value < float("inf"):
+                raise ValueError(f"{label} must be a multiplier of 0 or more (1.1 is a tenth more), got {value!r}")
+            object.__setattr__(self, label, float(value))
+        if isinstance(self.validation, bool) or not isinstance(self.validation, (int, float, np.integer, np.floating)) or not 0 <= self.validation <= 1:
+            raise ValueError(f"validation must be the share of the list removed, from 0 to 1, got {self.validation!r}")
+        object.__setattr__(self, "validation", float(self.validation))
+        if self.order is not None and self.order not in ORDERS:
+            raise ValueError(f"order must be one of {list(ORDERS)}, got {self.order!r}")
         if self.groups is not None:
             groups = (self.groups,) if isinstance(self.groups, str) else tuple(str(g) for g in self.groups)
             if not groups:
@@ -186,7 +217,8 @@ class Scenario:
             for label in ("admissions", "stay"):
                 low, high = _ends(getattr(part, label))
                 sizes[label] = low if low == high else (low + high) / 2 if rng is None else float(rng.uniform(low, high))
-            return Scenario(part.name, divert=part.divert, long_stay=part.long_stay, groups=part.groups, starts=part.starts, ends=part.ends, staff=part.staff, capacity=part.capacity, **sizes)
+            return Scenario(part.name, divert=part.divert, long_stay=part.long_stay, groups=part.groups, starts=part.starts, ends=part.ends, staff=part.staff, capacity=part.capacity,
+                            treatments=part.treatments, removals=part.removals, validation=part.validation, order=part.order, **sizes)
 
         if not self._parts:
             return fixed(self)
@@ -207,6 +239,9 @@ class Scenario:
             content += (self.staff,)
         if self.capacity is not None:
             content += ("capacity", self.capacity)
+        for label, unused in (("treatments", 1.0), ("removals", 1.0), ("validation", 0.0), ("order", None)):
+            if getattr(self, label) != unused:
+                content += (label, getattr(self, label))
         return zlib.crc32(repr(content).encode())
 
     def kinds(self) -> set[str]:
@@ -295,6 +330,11 @@ def describe(scenarios) -> pd.DataFrame:
     staffed = [part.staff for scenario in scenarios for part in scenario.parts for _ in (sorted(part.divert.items()) or [None])]
     if any(change is not None for change in staffed):
         table.insert(4, "staff added", [None if c is None else c if isinstance(c, int) else ", ".join(str(v) for v in c) + " (by hour from midnight)" for c in staffed])
+    for label, heading, unused in (("order", "treated in the order", None), ("validation", "share removed by a one-off check", 0.0),
+                                   ("removals", "removals multiplied by", 1.0), ("treatments", "treatments multiplied by", 1.0)):
+        values = [getattr(part, label) for scenario in scenarios for part in scenario.parts for _ in (sorted(part.divert.items()) or [None])]
+        if any(value != unused for value in values):
+            table.insert(4, heading, [None if value == unused else value for value in values])
     faster = [part.capacity for scenario in scenarios for part in scenario.parts for _ in (sorted(part.divert.items()) or [None])]
     if any(change is not None for change in faster):
         table.insert(4, "capacity multiplied by", [None if c is None else c if isinstance(c, float) else ", ".join(f"{v:g}" for v in c) + " (by hour from midnight)" for c in faster])

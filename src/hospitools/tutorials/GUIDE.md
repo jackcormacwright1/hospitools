@@ -35,8 +35,8 @@ when you can. A row with no end is taken to be still open at `period_end`.
 **A failed check** means the answer may be wrong and says why. Read the
 checks before the answer.
 
-**Groups.** A group cannot be called "all" in `beds`, `event_times` or a
-grouped `forecast`: those results use that name for every group together.
+**Groups.** A group cannot be called "all" in `beds`, `event_times`,
+`waiting_list` or a grouped `forecast`: those results use that name for every group together.
 
 ## occupancy
 
@@ -429,3 +429,72 @@ not numbers or lie far outside the rest. `.plot()` draws rows by week.
   what the table should cover with `period_start` and `period_end`;
 - the fault is in what a value means (a ward code reused, a changed
   definition) and not in its form.
+
+## waiting_list
+
+**Question.** Where will the waiting list be, who on it will have waited too
+long, and what activity would bring it to a target?
+
+**Table.** One row per pathway on this list: everyone waiting now, and
+everyone who left during the weeks to learn from. `start` is when it joined
+this list and `end` when it left, empty if still waiting. `clock_start` is
+when the wait began, if that was earlier: someone listed for surgery has
+already waited for a first appointment. Time waited is counted from
+`clock_start`; joining is counted from `start`. `outcome` says how each
+pathway ended and `treated` names the values that mean treated; every other
+ending is a removal without treatment. `priority` and `group` are optional.
+`period_end` is the date of the extract.
+
+**Other inputs.** `thresholds` are the lengths of wait to count, in weeks;
+there is no built-in standard. `weeks` is how far ahead and `history` how
+many recent weeks to learn from. `order` is who is treated first: `"as now"`
+(the order the history shows), `"longest first"`, or `"priority then
+longest"`, which needs `urgent_first`, the priorities in order. A target is
+`target` and `by`, with `over=52` for the number who may have waited 52 weeks
+or more, `within=18` for the share who must have waited less than 18, or
+neither for the size of the list. `confidence` is how sure to be of meeting
+it. `scenarios` change treatments (`Scenario(treatments=1.1)`), additions
+(`Scenario(admissions=1.05)`), removals (`Scenario(removals=2)`), who is
+treated first (`Scenario(order="longest first")`), or check the list once
+and remove a share of it (`Scenario(validation=0.05)`); each can be given a
+start date, an end date and the groups it applies to.
+
+**Gives.** The list and the long waits week by week, as they were and then
+forecast with ranges. `details["treatment order"]`: how likely someone is to
+be treated in a week at each length of wait, which is the order the history
+shows. `details["approaching thresholds"]`: already over each threshold, and
+crossing within 4 and 13 weeks. `details["flows"]`: additions, treatments
+and removals in each week learned from. With a target: the chance of meeting
+it as things are, the treatments a week that meet it with the confidence
+asked, how many a week would hold the list level, how many would hold the
+target afterwards, and `details["activity needed"]`, the chance at each
+level tried.
+
+**How it works.** The list is rolled forward a week at a time by weeks
+waited. How many are treated in a week comes from the history. Who is picked
+is separate: treatments are shared out in proportion to how likely each
+person was to be treated at their length of wait, without ever taking more
+than are there. So a change in who is picked never changes how many are
+treated, and with the same additions the size of the list is the same in
+every order.
+
+**Needs** at least eight weeks of history and someone still waiting; a
+quarter or more is better, and a check says when there is less.
+
+**Will not work when**
+- you only have weekly totals. It needs one row per pathway. Counts are
+  planned for 0.7.1;
+- the table holds only those waiting now. Without the pathways that left
+  there are no rates to learn;
+- it does not say how pathways ended. Exits are then counted and carried
+  forward, and anything about treatments, a target or an order is refused;
+- the year has a season. The forecast carries on the level of the weeks
+  learned from, with no season and no trend. Choose `history` to cover the
+  weeks you believe will continue;
+- activity changed part-way through the history. A check fails; shorten
+  `history` to the weeks since;
+- patients are booked ahead or unavailable for a time. Everyone waiting is
+  taken to be available. Planned for 0.7.1;
+- groups share theatres or staff. Each group keeps its own treatments;
+- you want the standard applied. A clock that pauses, stops or restarts must
+  already be worked out in `clock_start` and `end`.

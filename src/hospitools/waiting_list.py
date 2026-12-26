@@ -1,0 +1,874 @@
+"""Where will the waiting list be, who on it will have waited too long, and what activity gets it to a target?
+
+The list is rolled forward a week at a time, by how long each person has
+waited. Everyone still waiting gets a week older, the week's new pathways
+join, some leave untreated, and the week's treatments are shared out. How many
+are treated and who is picked are kept apart: the history says how many
+treatments there are in a week, and separately how likely someone is to be
+picked at each length of wait. Changing who is picked therefore never changes
+how many are treated.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+
+from hospitools._ahead import span
+from hospitools._core import WEEK, record_settings
+from hospitools.charts import Chart, Layer
+from hospitools.columns import ColumnError, as_moment, copied_rows_check, label_groups, refuse_group_called_all, resolve_columns, whole_number
+from hospitools.results import Check, Result
+from hospitools.scenarios import BASELINE, ORDERS, Scenario, check_scenarios, describe
+
+_SUPPORTS = {"demand", "treatments", "removals", "order", "timing"}
+_MIN_HISTORY = 8  # weeks of history, at the very least, to learn rates from
+_MIN_EXITS = 60  # treatments in a band of weeks waited before it is given a rate of its own
+_MIN_REMOVALS = 30  # and removals, which are fewer, so their bands are wider
+_MIN_OWN = 20  # exits before a priority within a group is given rates of its own at all
+_MULTIPLIERS = (1.0, 1.05, 1.1, 1.15, 1.2, 1.3, 1.4, 1.5, 1.75, 2.0, 2.5, 3.0)  # of present activity, tried in the search
+_FEWER = (0.5, 0.6, 0.7, 0.8, 0.9, 0.95)  # tried as well when the target is already likely to be met
+
+
+@dataclass
+class _Past:
+    """The table laid out for the engine: who is waiting now, and what happened in each week of the history."""
+
+    now: pd.Timestamp
+    classes: pd.DataFrame  # one row per class of pathway: its group and its priority
+    group_of: np.ndarray  # which group each class belongs to
+    groups: list
+    current: np.ndarray  # (classes, weeks waited): waiting now
+    exposure: np.ndarray  # (history weeks, classes, weeks waited): on the list at some point in the week
+    treated: np.ndarray  # the same shape: treated in the week
+    removed: np.ndarray  # the same shape: left untreated in the week
+    added: np.ndarray  # the same shape: joined in the week, by weeks waited at the end of it
+    sizes: np.ndarray  # (history weeks + 1, groups): waiting at each week's end, the first being the start of the history
+    over: np.ndarray  # (history weeks + 1, thresholds): of those, how many had waited each threshold or more
+    labelled: bool  # whether exits are known to be treatments or removals
+
+
+def _lay_out(data: pd.DataFrame, now: pd.Timestamp, history: int, thresholds, horizon: int, labelled: bool) -> _Past:
+    """Count the table into weeks ending on ``now``, by class and by whole weeks waited at the end of each week."""
+    classes = data[["group", "priority"]].drop_duplicates().sort_values(["group", "priority"], kind="stable").reset_index(drop=True)
+    index = {pair: k for k, pair in enumerate(zip(classes["group"], classes["priority"]))}
+    which = np.fromiter((index[pair] for pair in zip(data["group"], data["priority"])), dtype=int, count=len(data))
+    groups = list(dict.fromkeys(classes["group"]))
+    group_of = classes["group"].map({g: k for k, g in enumerate(groups)}).to_numpy()
+
+    start, clock, end = data["start"].to_numpy(), data["clock"].to_numpy(), data["end"].to_numpy()
+    open_now = np.isnat(end) | (end >= now.to_datetime64())
+    week = np.timedelta64(7, "D")
+    first = now.to_datetime64() - history * week
+    waited_now = ((now.to_datetime64() - clock) // week).astype(int)
+    longest = int(waited_now[open_now & (start < now.to_datetime64())].max(initial=0))
+    ages = max(longest, int(((np.where(np.isnat(end), now.to_datetime64(), end) - clock) // week).max(initial=0))) + horizon + 2
+
+    def count(mask, age):
+        out = np.zeros((len(classes), ages), dtype=np.int64)
+        np.add.at(out, (which[mask], np.clip(age[mask], 0, ages - 1)), 1)
+        return out
+
+    shape = (history, len(classes), ages)
+    exposure, treated, removed, added = (np.zeros(shape, dtype=np.int64) for _ in range(4))
+    sizes = np.zeros((history + 1, len(groups)), dtype=np.int64)
+    over = np.zeros((history + 1, len(thresholds)), dtype=np.int64)
+    group_row = group_of[which]
+    for j in range(history + 1):
+        edge = first + j * week  # the end of week j - 1, and the start of week j
+        waiting = (start < edge) & (np.isnat(end) | (end >= edge))
+        waited = ((edge - clock) // week).astype(int)
+        sizes[j] = np.bincount(group_row[waiting], minlength=len(groups))
+        over[j] = [(waiting & (waited >= n)).sum() for n in thresholds]
+        if j == history:
+            break
+        ends = edge + week
+        at_end = ((ends - clock) // week).astype(int)  # whole weeks waited by the end of this week
+        joins = (start >= edge) & (start < ends)
+        leaves = (end >= edge) & (end < ends) & ~np.isnat(end)
+        exposure[j] = count(waiting | joins, at_end)
+        added[j] = count(joins, at_end)
+        if labelled:
+            treated[j] = count(leaves & data["treated"].to_numpy(), at_end)
+            removed[j] = count(leaves & ~data["treated"].to_numpy(), at_end)
+        else:
+            removed[j] = count(leaves, at_end)  # how they left is not known, so all are simply exits
+    current = count(open_now & (start < now.to_datetime64()), waited_now)
+    return _Past(now, classes, group_of, groups, current, exposure, treated, removed, added, sizes, over, labelled)
+
+
+def _bands(events: np.ndarray, enough: int) -> np.ndarray:
+    """Where to cut weeks waited into bands, each with ``enough`` events in the history to give it a rate of its own."""
+    edges, running = [0], 0
+    for age, count in enumerate(events):
+        running += count
+        if running >= enough and age + 1 < len(events):
+            edges.append(age + 1)
+            running = 0
+    if running < enough and len(edges) > 1:
+        edges.pop()  # too few in the last band: it joins the one before
+    return np.array(edges)
+
+
+@dataclass
+class _Rates:
+    """What each run believes about the list: its own reading of the history, from its own resampling of the weeks."""
+
+    pick: np.ndarray  # (runs, classes, weeks waited): how likely to be picked for treatment, relative to others
+    leave: np.ndarray  # the same shape: the chance each week of leaving untreated
+    bands: list  # for each class, the edges of its bands of weeks waited
+    pooled: np.ndarray  # for each class, whether its rates had to be shared with the rest of its group
+
+
+def _learn(past: _Past, weights: np.ndarray) -> _Rates:
+    """Rates by class and band of weeks waited, once for every run, each run counting the weeks its resampling drew.
+
+    Being picked and leaving untreated are banded separately: removals are far fewer, so their bands are wider.
+    """
+    runs, (history, classes, ages) = len(weights), past.exposure.shape
+    pick, leave = np.zeros((runs, classes, ages)), np.zeros((runs, classes, ages))
+    bands, pooled = [], np.zeros(classes, dtype=bool)
+    for c in range(classes):
+        members = np.array([c])
+        if (past.treated[:, c] + past.removed[:, c]).sum() < _MIN_OWN:  # too few of its own: it takes its group's rates
+            members, pooled[c] = np.flatnonzero(past.group_of == past.group_of[c]), True
+        waiting = weights @ past.exposure[:, members].sum(axis=1)
+        cuts = {}
+        for name, rate, counts, enough in (("pick", pick, past.treated, _MIN_EXITS), ("leave", leave, past.removed, _MIN_REMOVALS)):
+            edges = _bands(counts[:, members].sum(axis=(0, 1)), enough)
+            events = weights @ counts[:, members].sum(axis=1)
+            by_band = np.add.reduceat(events, edges, axis=1) / np.maximum(np.add.reduceat(waiting, edges, axis=1), 1)
+            rate[:, c] = np.repeat(by_band, np.diff(np.r_[edges, ages]), axis=1)
+            cuts[name] = edges
+        bands.append(cuts)
+    return _Rates(pick, np.clip(leave, 0.0, 1.0), bands, pooled)
+
+
+@dataclass
+class _Future:
+    """What one set of simulated futures came to. Every array has runs first, then weeks."""
+
+    waiting: np.ndarray  # (runs, weeks + 1, groups)
+    over: np.ndarray  # (runs, weeks + 1, thresholds)
+    treated: np.ndarray  # (runs, weeks)
+    unused: np.ndarray  # (runs, weeks): treatments there was nobody to give to
+    removed: np.ndarray
+    added: np.ndarray
+
+
+def _oldest_first(state: np.ndarray, slots: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Take ``slots`` people from the longest waiters down. ``state`` is (runs, classes, weeks waited).
+
+    People who have waited the same number of weeks are indistinguishable here, so where a week's slots run out
+    part-way through such a set, who is taken is a fair draw across the classes: the order the classes happen to be
+    listed in decides nothing.
+    """
+    by_age = state.sum(axis=1)  # (runs, weeks waited)
+    older = np.cumsum(by_age[:, ::-1], axis=1)[:, ::-1] - by_age  # how many have waited longer than each age
+    from_age = np.clip(slots[:, None] - older, 0, by_age)
+    whole = from_age == by_age
+    taken = np.where(whole[:, None, :], state, 0)
+    runs, part = np.nonzero(~whole & (from_age > 0))  # at most one age in each run is only partly taken
+    if len(runs):
+        there, left = state[runs, :, part], from_age[runs, part]  # (cases, classes), and how many to take in each case
+        others = there.sum(axis=1)
+        for c in range(there.shape[1]):  # class by class: how many of those taken fall in this class
+            others = others - there[:, c]
+            got = rng.hypergeometric(there[:, c], others, left)
+            taken[runs, c, part] = got
+            left = left - got
+    return taken
+
+
+def _as_now(state: np.ndarray, slots: np.ndarray, pick: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Share ``slots`` treatments out in proportion to how likely each person is to be picked, never taking more than are there."""
+    runs = state.shape[0]
+    taken = np.zeros_like(state)
+    left = slots.copy()
+    for _ in range(8):  # a draw can ask for more than a cell holds; what it could not have goes round again
+        room = state - taken
+        weight = (room * pick).reshape(runs, -1)
+        total = weight.sum(axis=1)
+        going = (left > 0) & (total > 0)
+        if not going.any():
+            break
+        share = np.where(going[:, None], weight / np.where(total > 0, total, 1.0)[:, None], 0.0)
+        share[~going, 0] = 1.0
+        draw = rng.multinomial(np.where(going, left, 0), share).reshape(state.shape)
+        got = np.minimum(draw, room)
+        taken += got
+        left = left - got.sum(axis=(1, 2))
+    # places still unfilled go to whoever is left, longest waiters first: reached only when everyone the history
+    # shows being picked has gone, and it keeps the number treated the same whatever the order
+    short = left > 0
+    if short.any():
+        rest = (state - taken)[short]
+        taken[short] += _oldest_first(rest, np.minimum(left[short], rest.sum(axis=(1, 2))), rng)
+    return taken
+
+
+def _allocate(state, slots, order, pick, ranks, rng):
+    """Who is treated this week in one group. Returns the same shape as ``state``."""
+    slots = np.minimum(slots, state.sum(axis=(1, 2)))
+    if order == "as now":
+        return _as_now(state, slots, pick, rng)
+    if order == "longest first":
+        return _oldest_first(state, slots, rng)
+    taken, left = np.zeros_like(state), slots.copy()  # priority then longest: the most urgent first, longest waiters within
+    for rank in np.unique(ranks):
+        level = ranks == rank
+        got = _oldest_first(state[:, level], np.minimum(left, state[:, level].sum(axis=(1, 2))), rng)
+        taken[:, level] = got
+        left = left - got.sum(axis=(1, 2))
+    return taken
+
+
+def _simulate(past: _Past, rates: _Rates, drawn: np.ndarray, scenario: Scenario, order: str, ranks, thresholds, seed: int,
+              activity: float = 1.0) -> _Future:
+    """Roll the list forward a week at a time, for every run at once.
+
+    ``drawn`` (runs, weeks) says which week of the history each future week takes its additions and its number of
+    treatments from, the two together, so that a quiet week is quiet for both. ``activity`` multiplies treatments
+    throughout, for the search. The same ``seed`` gives every scenario the same weeks drawn and the same streams of
+    random numbers, so that scenarios differ only by what they change.
+    """
+    runs, weeks = drawn.shape
+    groups = len(past.groups)
+    state = np.broadcast_to(past.current, (runs, *past.current.shape)).copy()
+    waiting = np.zeros((runs, weeks + 1, groups), dtype=np.int64)
+    over = np.zeros((runs, weeks + 1, len(thresholds)), dtype=np.int64)
+    treated, unused, removed, added = (np.zeros((runs, weeks), dtype=np.int64) for _ in range(4))
+    by_group = [np.flatnonzero(past.group_of == g) for g in range(groups)]
+    done = past.treated.sum(axis=2)  # (history weeks, classes): treatments in each week of the history
+    joining, leaving, picking, more, rounding = (np.random.default_rng([seed, 20 + k]) for k in range(5))
+    up = rounding.random((runs, weeks, groups))  # for rounding a multiplied number of treatments, the same in every scenario
+
+    def record(t):
+        waiting[:, t] = np.stack([state[:, cs].sum(axis=(1, 2)) for cs in by_group], axis=1)
+        over[:, t] = np.stack([state[:, :, n:].sum(axis=(1, 2)) for n in thresholds], axis=1)
+
+    record(0)
+    dates = pd.DatetimeIndex(past.now + WEEK * np.arange(weeks))
+    held = [(part, part.active(dates), None if part.groups is None else np.isin(np.array(past.groups), part.groups)) for part in scenario.parts]
+    checked = set()
+    for t in range(weeks):
+        state[:, :, 1:] = state[:, :, :-1].copy()  # everyone still waiting is a week older
+        state[:, :, 0] = 0
+        arriving = past.added[drawn[:, t]]  # (runs, classes, weeks waited): the additions of the week each run drew
+        demand, pace, loss, picked_by = np.ones(groups), np.full(groups, float(activity)), np.ones(groups), [order] * groups
+        for part, on, where in held:
+            if not on[t]:
+                continue
+            reach = np.ones(groups, dtype=bool) if where is None else where
+            demand[reach] *= part.admissions
+            pace[reach] *= part.treatments
+            loss[reach] *= part.removals
+            if part.order is not None:
+                picked_by = [part.order if reach[g] else picked_by[g] for g in range(groups)]
+            if part.validation and id(part) not in checked:  # a one-off check of the list, in the first week it holds
+                checked.add(id(part))
+                for g in np.flatnonzero(reach):
+                    struck = leaving.binomial(state[:, by_group[g]], part.validation)
+                    state[:, by_group[g]] -= struck
+                    removed[:, t] += struck.sum(axis=(1, 2))
+        for g, cs in enumerate(by_group):
+            new = arriving[:, cs]
+            if demand[g] < 1:
+                new = joining.binomial(new, demand[g])
+            elif demand[g] > 1:
+                new = new + more.poisson(new * (demand[g] - 1.0))
+            state[:, cs] += new
+            added[:, t] += new.sum(axis=(1, 2))
+            gone = leaving.binomial(state[:, cs], np.clip(rates.leave[:, cs] * loss[g], 0.0, 1.0))
+            state[:, cs] -= gone
+            removed[:, t] += gone.sum(axis=(1, 2))
+            if not past.labelled:
+                continue
+            slots = np.floor(done[drawn[:, t]][:, cs].sum(axis=1) * pace[g] + up[:, t, g]).astype(np.int64)
+            taken = _allocate(state[:, cs], slots, picked_by[g], rates.pick[:, cs], None if ranks is None else ranks[cs], picking)
+            state[:, cs] -= taken
+            given = taken.sum(axis=(1, 2))
+            treated[:, t] += given
+            unused[:, t] += slots - given
+        record(t + 1)
+    return _Future(waiting, over, treated, unused, removed, added)
+
+
+def _plot(result: Result) -> Chart:
+    table = result.table
+    seen, ahead = table[table["kind"] == "observed"], table[table["kind"] == "forecast"]
+    joined = pd.concat([seen.tail(1), ahead])
+    chart = Chart(title="Waiting list: " + result.headline["waiting now"].__format__(",") + " waiting now", ylabel="waiting")
+    chart.layers = [
+        Layer("band", "forecast range", ahead["time"], lower=ahead["waiting lower"], upper=ahead["waiting upper"], colour=0),
+        Layer("line", "waiting", seen["time"], seen["waiting"], colour=None),
+        Layer("line", "forecast", joined["time"], joined["waiting"], colour=0),
+    ]
+    longest = [c for c in table.columns if c.endswith("weeks or more")]
+    if longest:
+        chart.layers.append(Layer("line", longest[-1], table["time"], table[longest[-1]], colour=1))
+    return chart
+
+
+def waiting_list(
+    table: pd.DataFrame,
+    start: str,
+    end: str,
+    clock_start: str | None = None,
+    outcome: str | None = None,
+    treated: object = None,
+    priority: str | None = None,
+    urgent_first: Iterable | None = None,
+    group: str | None = None,
+    thresholds: Iterable[int] = (18, 52),
+    weeks: int = 52,
+    history: int = 26,
+    order: str = "as now",
+    target: float | None = None,
+    over: int | None = None,
+    within: int | None = None,
+    by: str | pd.Timestamp | None = None,
+    confidence: float = 0.8,
+    scenarios: Iterable[Scenario] = (),
+    level: float = 0.9,
+    runs: int = 200,
+    seed: int = 0,
+    period_end: str | pd.Timestamp | None = None,
+) -> Result:
+    """Forecast a waiting list, the long waits on it, and the activity that would bring it to a target.
+
+    Parameters
+    ----------
+    table
+        One row per pathway on this list, past and present: everyone waiting
+        now, and everyone who left during the history.
+    start
+        Name of the column holding when each pathway joined this list.
+    end
+        Name of the column holding when it left. Empty means still waiting.
+    clock_start
+        Name of the column holding when the wait began, if that was before
+        the pathway joined this list: a patient listed for surgery has
+        already waited for a first appointment. Time waited is counted from
+        here; joining the list is counted from ``start``. Defaults to
+        ``start``.
+    outcome
+        Name of the column saying how each pathway ended.
+    treated
+        The value, or list of values, of ``outcome`` that mean the patient
+        was treated. Every other ending is a removal without treatment. With
+        no ``outcome`` column, pass ``treated=True`` to say that every exit
+        was a treatment. Left out, exits are counted but not interpreted,
+        and nothing that depends on treatments can be asked.
+    priority
+        Name of the column holding clinical priority. Each priority gets its
+        own rates where it has enough history.
+    urgent_first
+        The priorities in order, most urgent first. Needed only for the
+        order ``"priority then longest"``: which priority comes first cannot
+        be read from its name.
+    group
+        Name of a column to split the list by: specialty, site. Each group
+        keeps its own treatments; none are lent to another.
+    thresholds
+        Lengths of wait to count, in weeks: 52 counts everyone who has waited
+        52 whole weeks or more at the end of each week.
+    weeks
+        How many weeks ahead to forecast.
+    history
+        How many of the most recent weeks to learn from.
+    order
+        Who is treated first: ``"as now"`` (the order the history shows),
+        ``"longest first"`` or ``"priority then longest"``.
+    target
+        A figure to reach by the date in ``by``. With ``over=52`` it is the
+        number who may have waited 52 weeks or more (0 for none). With
+        ``within=18`` it is the share who must have waited less than 18
+        weeks (0.92 for 92%). With neither, it is the size of the list.
+    over, within
+        Which measure ``target`` is for: see ``target``.
+    by
+        The date to reach the target by.
+    confidence
+        How sure to be of meeting the target: 0.8 finds the activity that
+        meets it in 8 simulated futures out of 10.
+    scenarios
+        ``Scenario`` objects: ``treatments=1.1`` for a tenth more activity,
+        ``admissions=1.05`` for more additions, ``removals=``,
+        ``validation=`` for a one-off check of the list, ``order=``, with
+        ``starts``, ``ends`` and ``groups`` to say when and where.
+    level
+        Width of the ranges: 0.9 for a range that should hold what happens
+        nine times in ten.
+    runs
+        How many futures to simulate. Each also re-reads the history from a
+        resampling of its weeks, so the ranges allow for not knowing the
+        rates exactly.
+    seed
+        Same seed, same answer.
+    period_end
+        The date of the extract. Defaults to the day after the last date in
+        the table.
+
+    Returns
+    -------
+    Result
+        ``.to_frame()`` has one row per week: the list and the long waits as
+        they were, then the forecast with ranges.
+        ``.details["treatment order"]`` shows how likely someone is to be
+        treated at each length of wait; ``.details["approaching thresholds"]``
+        who is about to cross each threshold; ``.details["activity needed"]``
+        the chance of meeting the target at each level of activity.
+
+    Examples
+    --------
+    >>> import hospitools as ht
+    >>> made = ht.synthetic.make_waiting_list(seed=1, weeks=60, scale=0.2)
+    >>> result = ht.waiting_list(made.pathways, start="joined", clock_start="clock_start", end="ended",
+    ...                          outcome="outcome", treated="treated", weeks=26, runs=50, period_end=made.end)
+    >>> approaching = result.details["approaching thresholds"]
+    """
+    # ---- arguments ---------------------------------------------------------------------------
+    weeks = whole_number(weeks, "weeks", minimum=1)
+    history = whole_number(history, "history", minimum=_MIN_HISTORY)
+    runs = whole_number(runs, "runs", minimum=20)
+    seed = whole_number(seed, "seed", minimum=0)
+    if not 0 < level < 1:
+        raise ValueError("level must be between 0 and 1")
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be between 0 and 1")
+    if order not in ORDERS:
+        raise ValueError(f"order must be one of {list(ORDERS)}, got {order!r}")
+    thresholds = sorted({whole_number(n, "each threshold", minimum=1) for n in thresholds})
+    if over is not None and within is not None:
+        raise ValueError("give over= or within=, not both: a target is for one measure")
+    for label, n in (("over", over), ("within", within)):
+        if n is not None and whole_number(n, label, minimum=1) not in thresholds:
+            thresholds = sorted([*thresholds, n])
+    if (target is None) != (by is None):
+        raise ValueError("target and by go together: a figure to reach, and the date to reach it by")
+    if target is None and (over is not None or within is not None):
+        raise ValueError("over= and within= say which measure a target is for, and no target was given")
+    if target is not None:
+        if isinstance(target, bool) or not isinstance(target, (int, float, np.integer, np.floating)) or not np.isfinite(target) or target < 0:
+            raise ValueError(f"target must be a number of 0 or more, got {target!r}")
+        if within is not None and not target <= 1:
+            raise ValueError(
+                f"target={target:g} cannot be met or missed: with within= it is the share who have waited less than {within} weeks, "
+                f"between 0 and 1" + (f". For {target:g}%, give target={target / 100:g}" if target <= 100 else "")
+            )
+
+    # ---- the table ---------------------------------------------------------------------------
+    if outcome is None and treated not in (None, True):
+        raise ValueError("treated= names values of the outcome column, and no outcome column was given. Pass treated=True to say every exit was a treatment")
+    if outcome is not None and treated in (None, True):
+        raise ValueError(f"say which values of {outcome!r} mean the patient was treated: treated='...' or a list of them")
+    roles = {"start": start, "end": end} | {role: column for role, column in (("clock", clock_start), ("outcome", outcome), ("priority", priority), ("group", group)) if column}
+    data = resolve_columns(table, list(roles), roles, datetimes=["start", "end"] + (["clock"] if clock_start else []))
+    notes = list(data.attrs.get("notes", []))
+    if data.empty:
+        raise ColumnError("the table has no rows")
+    if data["start"].isna().any():
+        raise ColumnError(f"{start!r} is missing on {int(data['start'].isna().sum())} rows. Every pathway needs the date it joined the list")
+    if (data["end"] < data["start"]).any():
+        raise ColumnError(f"{end!r} is before {start!r} on {int((data['end'] < data['start']).sum())} rows")
+    if clock_start:
+        data["clock"] = data["clock"].fillna(data["start"])
+        if (data["clock"] > data["start"]).any():
+            raise ColumnError(
+                f"{clock_start!r} is after {start!r} on {int((data['clock'] > data['start']).sum())} rows. The wait begins on or before "
+                "the day the pathway joins the list"
+            )
+    else:
+        data["clock"] = data["start"]
+    for role, column in (("priority", priority), ("group", group)):
+        if column:
+            data[role], _ = label_groups(data[role])
+        else:
+            data[role] = "all"
+    if group:
+        refuse_group_called_all(data["group"].unique(), group)
+    labelled = treated is not None
+    if outcome:
+        wanted = [treated] if isinstance(treated, (str, int, float)) else list(treated)
+        seen_values = set(data.loc[data["end"].notna(), "outcome"].dropna().unique())
+        unknown_end = data["end"].notna() & data["outcome"].isna()
+        if unknown_end.any():
+            raise ColumnError(f"{int(unknown_end.sum())} pathways have ended with nothing in {outcome!r} to say how. Fill them in, or leave outcome out")
+        absent = [v for v in wanted if v not in seen_values]
+        if absent and seen_values:
+            raise ColumnError(f"treated={treated!r} names values that are not in {outcome!r}: {absent}. It holds: {sorted(map(str, seen_values))}")
+        data["treated"] = data["outcome"].isin(wanted)
+    else:
+        data["treated"] = True
+
+    latest = max(data["start"].max(), data["end"].max()) if data["end"].notna().any() else data["start"].max()
+    now = as_moment(period_end, "period_end").normalize() if period_end is not None else latest.normalize() + pd.Timedelta(days=1)
+    after_extract = int((data["start"] >= now).sum())
+    data = data[data["start"] < now]
+    if data.empty:
+        raise ColumnError(f"no pathway joined before period_end ({now:%Y-%m-%d})")
+    data.loc[data["end"] >= now, "end"] = pd.NaT  # what happened after the extract was taken is not known to it
+    if not data["end"].isna().any():
+        raise ColumnError(f"nobody is waiting on {now:%Y-%m-%d}: every pathway has an end. There is no list to forecast")
+    reaches_back = int((now - min(data["start"].min(), data["end"].min())) // WEEK)
+    if reaches_back < _MIN_HISTORY:
+        raise ColumnError(f"the table reaches back {reaches_back} weeks from {now:%Y-%m-%d}; at least {_MIN_HISTORY} are needed to learn rates from")
+    used = min(history, reaches_back)
+
+    by_week = None
+    if by is not None:
+        deadline = as_moment(by, "by")
+        by_week = int(-((now - deadline) // WEEK))  # the first week's end on or after the date
+        if by_week < 1:
+            raise ColumnError(f"by={deadline:%Y-%m-%d} is not after the extract ({now:%Y-%m-%d}): there is nothing to forecast")
+        weeks = max(weeks, by_week)
+
+    past = _lay_out(data, now, used, thresholds, weeks, labelled)
+    exits = (past.treated + past.removed).sum()
+    if exits == 0:
+        raise ColumnError(f"nobody left the list in the {used} weeks before {now:%Y-%m-%d}, so there are no rates to learn")
+    scenarios = check_scenarios(scenarios, "waiting_list", _SUPPORTS, groups=past.groups if group else None)
+    for scenario in scenarios:
+        if any(isinstance(part.admissions, tuple) for part in scenario.parts):
+            raise ValueError(f"scenario {scenario.name!r} gives a range for admissions. waiting_list takes one number: run one scenario for each end")
+        if not group and any(part.groups for part in scenario.parts):
+            raise ValueError(f"scenario {scenario.name!r} names groups, and no group column was given")
+    ranks = None
+    needs_ranks = order == "priority then longest" or any(part.order == "priority then longest" for s in scenarios for part in s.parts)
+    if needs_ranks:
+        if priority is None:
+            raise ValueError("the order 'priority then longest' needs a priority column")
+        if urgent_first is None:
+            raise ValueError(
+                "the order 'priority then longest' needs urgent_first=: the priorities in order, most urgent first. Which comes "
+                f"first cannot be read from a name. {priority!r} holds: {sorted(past.classes['priority'].unique())}"
+            )
+        listed = [str(v) for v in urgent_first]
+        missing = sorted(set(past.classes["priority"]) - set(listed))
+        if missing or len(set(listed)) < len(listed):
+            raise ValueError(f"urgent_first must list every priority once. Not in it: {missing}" if missing else "urgent_first names a priority twice")
+        ranks = past.classes["priority"].map({v: k for k, v in enumerate(listed)}).to_numpy()
+    about_treatment = [s.name for s in scenarios if s.kinds() & {"treatments", "order"}]
+    if not labelled and (about_treatment or target is not None or order != "as now"):
+        asked = f"scenario {about_treatment[0]!r}" if about_treatment else "a target" if target is not None else f"order={order!r}"
+        raise ValueError(
+            f"{asked} is about treatments, and the table does not say which exits were treatments. Give outcome= and treated=, "
+            "or treated=True if every exit was one"
+        )
+
+    # ---- learn, and roll forward ---------------------------------------------------------------
+    resample = np.random.default_rng([seed, 1])
+    weights = resample.multinomial(used, np.full(used, 1 / used), size=runs).astype(float)  # each run's own reading of the history
+    weights[0] = 1.0  # one run reads it exactly as it was
+    rates = _learn(past, weights)
+    # each run draws its future weeks from its own resampling too, so a run that reads the history as busier also
+    # expects a busier future: without this the ranges would leave out not knowing the true level of additions
+    drawn = (resample.random((runs, weeks))[:, :, None] > (np.cumsum(weights, axis=1) / used)[:, None, :-1]).sum(axis=2)
+
+    def run(scenario=BASELINE, activity=1.0, how=order):
+        return _simulate(past, rates, drawn, scenario, how, ranks, thresholds, seed, activity)
+
+    base = run()
+    tail = (1 - level) / 2
+
+    def middle(values):
+        return np.quantile(values, [0.5, tail, 1 - tail], axis=0)
+
+    total = base.waiting.sum(axis=2)
+    size, size_low, size_high = middle(total)
+    edges = pd.DatetimeIndex(now + WEEK * np.arange(-used, weeks + 1))
+    out = pd.DataFrame({"time": edges, "kind": ["observed"] * (used + 1) + ["forecast"] * weeks,
+                        "waiting": np.r_[past.sizes.sum(axis=1), size[1:]],
+                        "waiting lower": np.r_[np.full(used + 1, np.nan), size_low[1:]],
+                        "waiting upper": np.r_[np.full(used + 1, np.nan), size_high[1:]]})
+    for k, n in enumerate(thresholds):
+        mid, low, high = middle(base.over[:, :, k])
+        out[f"{n} weeks or more"] = np.r_[past.over[:, k], mid[1:]]
+        out[f"{n} weeks or more lower"] = np.r_[np.full(used + 1, np.nan), low[1:]]
+        out[f"{n} weeks or more upper"] = np.r_[np.full(used + 1, np.nan), high[1:]]
+
+    # ---- what the history shows ------------------------------------------------------------------
+    per_week = {"added": past.added.sum() / used, "treated": past.treated.sum() / used, "removed": past.removed.sum() / used}
+    waiting_now = int(past.current.sum())
+    last = f"{edges[-1]:%Y-%m-%d}"
+    headline = {"waiting now": waiting_now}
+    for k, n in enumerate(thresholds):
+        headline[f"waited {n} weeks or more now"] = int(past.over[-1, k])
+    headline[f"added per week (last {used} weeks)"] = round(per_week["added"], 1)
+    if labelled:
+        headline["treated per week"] = round(per_week["treated"], 1)
+        headline["removed untreated per week"] = round(per_week["removed"], 1)
+        headline["treatments per week that would hold the list level"] = round(per_week["added"] - per_week["removed"], 1)
+    else:
+        headline["left per week"] = round(per_week["removed"], 1)
+    headline[f"waiting on {last}"] = int(round(size[-1]))
+    headline["waiting range"] = span(size_low[-1], size_high[-1])
+    for k, n in enumerate(thresholds):
+        mid, low, high = middle(base.over[:, -1, k])
+        headline[f"waited {n} weeks or more on {last}"] = int(round(mid))
+        headline[f"{n} weeks or more range"] = span(low, high)
+
+    details = {}
+    flows = pd.DataFrame({"week ending": edges[1 : used + 1], "added": past.added.sum(axis=(1, 2)), "treated": past.treated.sum(axis=(1, 2)),
+                          "removed": past.removed.sum(axis=(1, 2)), "waiting at the end": past.sizes[1:].sum(axis=1)})
+    if not labelled:
+        flows = flows.drop(columns="treated").rename(columns={"removed": "left"})
+    details["flows"] = flows
+
+    ages = np.arange(past.current.shape[1])
+    by_age = past.current.sum(axis=0)
+    details["approaching thresholds"] = pd.DataFrame({
+        "threshold (weeks)": thresholds,
+        "already over": [int(by_age[n:].sum()) for n in thresholds],
+        "crossing within 4 weeks": [int(by_age[max(n - 4, 0) : n].sum()) for n in thresholds],
+        "crossing within 13 weeks": [int(by_age[max(n - 13, 0) : n].sum()) for n in thresholds],
+    })
+
+    overall = past.treated.sum() / max(past.exposure.sum(), 1)
+    profiles = {}
+    for name, counts, title in (("pick", past.treated, "treated"), ("leave", past.removed, "removed" if labelled else "left")):
+        rows = []
+        for c, cuts in enumerate(rates.bands):
+            members = np.flatnonzero(past.group_of == past.group_of[c]) if rates.pooled[c] else np.array([c])
+            for low_age, top_age in zip(cuts[name], np.r_[cuts[name][1:], len(ages)]):
+                on_list = past.exposure[:, members, low_age:top_age].sum() / used
+                if on_list == 0:
+                    continue
+                events = counts[:, members, low_age:top_age].sum() / used
+                row = {"group": past.classes["group"][c], "priority": past.classes["priority"][c],
+                       "weeks waited": f"{low_age} to {top_age - 1}" if top_age < len(ages) else f"{low_age} or more",
+                       "on the list in a week": round(on_list, 1), f"{title} in a week": round(events, 1),
+                       f"chance of being {title} in a week" if title != "left" else "chance of leaving in a week": events / on_list}
+                if name == "pick":
+                    row["against the list as a whole"] = (events / on_list) / overall if overall else np.nan
+                row["rates shared with its group"] = bool(rates.pooled[c])
+                rows.append(row)
+        profile = pd.DataFrame(rows)
+        for column, used_column in (("group", group), ("priority", priority)):
+            if not used_column:
+                profile = profile.drop(columns=column)
+        if not rates.pooled.any():
+            profile = profile.drop(columns="rates shared with its group")
+        profiles[name] = profile
+    if labelled:
+        details["treatment order"] = profiles["pick"]
+        details["removals"] = profiles["leave"]
+    else:
+        details["leaving the list"] = profiles["leave"]
+
+    if group:
+        end_by_group = np.quantile(base.waiting[:, -1], [0.5, tail, 1 - tail], axis=0)
+        details["by group"] = pd.DataFrame({
+            "group": past.groups, "waiting now": past.sizes[-1],
+            "added per week": [past.added[:, past.group_of == g].sum() / used for g in range(len(past.groups))],
+            **({"treated per week": [past.treated[:, past.group_of == g].sum() / used for g in range(len(past.groups))]} if labelled else {}),
+            f"waiting on {last}": np.round(end_by_group[0]).astype(int), "lower": end_by_group[1], "upper": end_by_group[2],
+        })
+
+    # ---- scenarios, each on the same futures as the present course -----------------------------------
+    if scenarios:
+        rows = [{"scenario": "baseline", f"waiting on {last}": int(round(size[-1])), "range": span(size_low[-1], size_high[-1]),
+                 **{f"{n} weeks or more": int(round(np.median(base.over[:, -1, k]))) for k, n in enumerate(thresholds)},
+                 "treated per week": round(float(base.treated.mean()), 1)}]
+        for scenario in scenarios:
+            future = run(scenario)
+            ends = future.waiting.sum(axis=2)[:, -1]
+            change = np.quantile(ends - total[:, -1], [0.5, tail, 1 - tail])
+            row = {"scenario": scenario.name, f"waiting on {last}": int(round(np.median(ends))), "range": span(*np.quantile(ends, [tail, 1 - tail])),
+                   "change in waiting": int(round(change[0])), "change range": span(change[1], change[2])}
+            for k, n in enumerate(thresholds):
+                shift = np.quantile(future.over[:, -1, k] - base.over[:, -1, k], [0.5, tail, 1 - tail])
+                row[f"{n} weeks or more"] = int(round(np.median(future.over[:, -1, k])))
+                row[f"change in {n} weeks or more"] = int(round(shift[0]))
+                row[f"{n} weeks or more change range"] = span(shift[1], shift[2])
+            row["treated per week"] = round(float(future.treated.mean()), 1)
+            row["treatments with nobody to give them to, per week"] = round(float(future.unused.mean()), 1)
+            rows.append(row)
+        details["scenarios"] = pd.DataFrame(rows)
+        details["scenario definitions"] = describe(scenarios)
+
+    # ---- the activity that would meet a target ---------------------------------------------------------
+    checks = []
+    if target is not None:
+        k = thresholds.index(over if over is not None else within) if (over is not None or within is not None) else None
+
+        def met(future) -> np.ndarray:
+            waiting_then = future.waiting.sum(axis=2)[:, by_week]
+            if over is not None:
+                return future.over[:, by_week, k] <= target
+            if within is not None:
+                inside = np.where(waiting_then > 0, 1 - future.over[:, by_week, k] / np.maximum(waiting_then, 1), 1.0)
+                return inside >= target
+            return waiting_then <= target
+
+        measure = (f"waited {over} weeks or more" if over is not None else f"share waiting less than {within} weeks" if within is not None else "waiting")
+        headline["target"] = f"{measure}: {'at least' if within is not None else 'at most'} {target:g} by {edges[used + by_week]:%Y-%m-%d}"
+        chance_now = float(met(base).mean())
+        tried = {1.0: chance_now}
+        if chance_now >= confidence:  # already likely: step down until it is not
+            for multiplier in reversed(_FEWER):
+                tried[multiplier] = float(met(run(activity=multiplier)).mean())
+                if tried[multiplier] < confidence:
+                    break
+        else:  # step up, and two steps past the first that is enough, to see that more goes on helping
+            past_enough = 0
+            for multiplier in _MULTIPLIERS[1:]:
+                tried[multiplier] = float(met(run(activity=multiplier)).mean())
+                past_enough += tried[multiplier] >= confidence or past_enough > 0
+                if past_enough == 3:
+                    break
+        ladder = sorted(tried)
+        enough = [m for m in ladder if tried[m] >= confidence]
+        needed = None
+        if enough:
+            high = enough[0]
+            below = [m for m in ladder if m < high]
+            low = below[-1] if below else None
+            for _ in range(4 if low is not None else 0):  # close in between the last that fell short and the first that did not
+                half = (low + high) / 2
+                tried[half] = float(met(run(activity=half)).mean())
+                low, high = (low, half) if tried[half] >= confidence else (half, high)
+            needed = high
+        ladder = sorted(tried)
+        details["activity needed"] = pd.DataFrame({
+            "treatments per week": [round(per_week["treated"] * m, 1) for m in ladder],
+            "against now": ladder,
+            "chance of meeting the target": [tried[m] for m in ladder],
+        })
+        falls = max((tried[a] - tried[b] for a, b in zip(ladder, ladder[1:])), default=0.0)
+        helps = falls <= 0.05
+        headline["chance of meeting the target as now"] = round(chance_now, 2)
+        if needed is not None and helps:
+            future = run(activity=needed)
+            after = slice(max(by_week - 4, 0), by_week)
+            headline["treatments per week needed"] = round(float(per_week["treated"] * needed), 1)
+            headline["more than now" if needed >= 1 else "fewer than now"] = round(float(per_week["treated"] * abs(needed - 1)), 1)
+            headline["chance with that many"] = round(tried[needed], 2)
+            headline["treatments per week to hold it there afterwards"] = round(float((future.added[:, after] - future.removed[:, after]).mean()), 1)
+        elif helps:
+            headline["treatments per week needed"] = (
+                f"not reached with up to {max(ladder):g} times as many: the best chance was {max(tried.values()):.0%}"
+            )
+        else:
+            headline["treatments per week needed"] = "not given: more treatments do not steadily improve this measure"
+        checks.append(Check(
+            "more treatments bring the target nearer",
+            helps,
+            "the chance of meeting the target rises, or holds, at every step up in activity" if helps else
+            f"the chance of meeting the target falls by {falls:.0%} at one step up in activity. With the present order of "
+            "treatment, more activity goes to people who are not the ones the measure counts, and a share can get worse "
+            "as the list shrinks. Try order='longest first', or a target on the number waiting",
+        ))
+        checks.append(Check(
+            "the target can be reached",
+            needed is not None or not helps,
+            "an amount of activity that meets it was found" if needed is not None else
+            f"no amount up to {max(ladder):g} times present activity met the target with a chance of {confidence:.0%}: additions, "
+            "removals and the order of treatment set a limit that more activity alone does not pass",
+        ))
+
+    # ---- what was assumed, and what was checked --------------------------------------------------------
+    assumptions = [
+        f"The list is taken as it stood on {now:%Y-%m-%d}: {waiting_now:,} waiting. Rates are learned from the {used} weeks before, "
+        "counted back from that date in sevens.",
+        "Time waited is counted in whole weeks from " + (f"{clock_start!r}" if clock_start else f"{start!r}") + ". "
+        + ", ".join(f"'{n} weeks or more' is everyone who has waited {n} whole weeks or longer" for n in thresholds)
+        + ", counted at the end of each week.",
+        "Each week of the forecast takes its additions" + (" and its number of treatments" if labelled else "") + " from one week of the "
+        "history, drawn at random and the two together. The forecast is therefore the recent level carried on: it has no "
+        "season and no trend, and nothing planned but not yet begun is in it.",
+    ]
+    if labelled:
+        assumptions += [
+            "How many are treated in a week and who is picked are kept apart. Who is picked follows how likely someone was to be "
+            "treated at each length of wait in the history, as a share of those then waiting"
+            + (", for each priority separately" if priority else "") + ". Changing who is picked never changes how many are treated.",
+            "Leaving untreated is a chance each week that depends on how long someone has waited, learned the same way. Nobody "
+            "leaves twice: those removed in a week are not in that week's draw for treatment.",
+        ]
+        if order != "as now":
+            assumptions.append(f"Treatment is in the order {order!r} throughout, not the order the history shows.")
+    else:
+        assumptions.append(
+            f"The table does not say how pathways ended, so every exit is simply an exit, with a chance each week that depends "
+            "on how long someone has waited. Nothing here speaks of treatments. Give outcome= and treated= to forecast them."
+        )
+    assumptions += [
+        "A pathway joins with whatever time is already on its clock: the mix of new arrivals, by time already waited"
+        + (" and priority" if priority else "") + ", is that of the week drawn.",
+        f"The ranges come from {runs} simulated futures. Each also reads the history from its own resampling of the {used} weeks, "
+        "so they allow for the rates being known only roughly as well as for chance.",
+    ]
+    if group:
+        assumptions.append(f"Each value of {group!r} keeps its own treatments. None are lent to another, even where one has places spare.")
+    if target is not None:
+        assumptions.append(
+            f"The search multiplies treatments in every week" + (f" and every {group!r}" if group else "") + " by the same amount, "
+            f"keeps the order of treatment as {order!r}, and looks for the least that meets the target in {confidence:.0%} of futures. "
+            f"The target is judged at the end of the first week to finish on or after {as_moment(by, 'by'):%Y-%m-%d}: {edges[used + by_week]:%Y-%m-%d}."
+        )
+    if rates.pooled.any() and (priority or group):
+        few = past.classes[rates.pooled]
+        assumptions.append(
+            "Too few exits to give these their own rates, so each takes the rates of its whole group: "
+            + ", ".join(sorted({" / ".join(str(v) for v, used_column in ((r.group, group), (r.priority, priority)) if used_column) for r in few.itertuples()}))
+            + "."
+        )
+    if after_extract:
+        assumptions.append(f"{after_extract} pathways joined on or after {now:%Y-%m-%d} and were left out.")
+    assumptions += notes
+
+    halves = used // 2
+    def drift(series):
+        early, late = series[:halves].mean(), series[-halves:].mean()
+        spread = series.std(ddof=1) / np.sqrt(halves) * np.sqrt(2) if len(series) > 2 else 0.0
+        return early, late, abs(late - early) > max(0.2 * max(early, late, 1e-9), 3 * spread)
+
+    steady = []
+    for label, series in (("additions", flows["added"].to_numpy(float)), ("treatments" if labelled else "exits", flows["treated" if labelled else "left"].to_numpy(float))):
+        early, late, moved = drift(series)
+        if moved:
+            steady.append(f"{label} averaged {early:.1f} a week in the first half of the history and {late:.1f} in the second")
+    stale = int(past.current[:, :].sum(axis=0)[min(3 * max(int(np.flatnonzero((past.treated + past.removed).sum(axis=(0, 1)))[-1]), 1), past.current.shape[1] - 1):].sum())
+    checks = [
+        Check(
+            "enough history to learn the rates from",
+            used >= 13,
+            f"{used} weeks, with {int(exits):,} exits" + ("" if used >= 13 else ": under a quarter of a year, so one unusual month is a large part of what was learned"),
+        ),
+        Check(
+            "the weeks learned from were steady",
+            not steady,
+            "additions and " + ("treatments" if labelled else "exits") + " were at much the same level throughout" if not steady else
+            "; ".join(steady) + ". The forecast carries on the average of the two, which is neither. Shorten history= to learn from the recent level alone",
+        ),
+        Check(
+            "nobody waiting has been on the list far longer than anyone who left",
+            stale == 0,
+            "none" if stale == 0 else
+            f"{stale} people waiting have waited more than three times as long as anyone who left in the history. They are "
+            "probably pathways whose end was never recorded, and each is counted as waiting, and as a long wait, throughout",
+        ),
+        *checks,
+    ]
+    if labelled and float(base.unused.mean()) > 0.02 * max(per_week["treated"], 1):
+        checks.append(Check(
+            "treatments are not left with nobody to give them to", False,
+            f"{base.unused.mean():.1f} treatments a week, on average, had no one left to take them: the list empties in some "
+            "futures. The forecast of treatments is then lower than the history's, and the list cannot go below nothing",
+        ))
+    copied = copied_rows_check(table, len(table))
+    if copied:
+        checks.append(copied)
+
+    settings = record_settings(
+        "waiting_list", table, {"start": start, "end": end, "clock_start": clock_start, "outcome": outcome, "priority": priority, "group": group},
+        treated=None if treated is None else str(treated), urgent_first=None if urgent_first is None else list(urgent_first),
+        thresholds=thresholds, weeks=weeks, history=used, order=order, target=target, over=over, within=within, by=by,
+        confidence=confidence, scenarios=[s.name for s in scenarios], level=level, runs=runs, seed=seed, period_end=now,
+    )
+    return Result("waiting_list", headline, out, assumptions, checks, details=details, settings=settings, _plotter=_plot)

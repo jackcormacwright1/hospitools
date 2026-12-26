@@ -20,7 +20,7 @@ import hospitools as ht
 
 ht.help()                      # one minute: what it answers, what table you need, when it will not work
 ht.help("guide")               # each tool in detail; ht.help("beds") for one
-ht.demo("hospitools-demo")     # writes both guides, five tutorial notebooks and example data into a new folder
+ht.demo("hospitools-demo")     # writes both guides, six tutorial notebooks and example data into a new folder
 ```
 
 or, from a terminal, `python -m hospitools` and `python -m hospitools demo hospitools-demo`.
@@ -67,6 +67,7 @@ same way.
 | `ht.impact` | Did the change work, or would the number have moved anyway? |
 | `ht.trajectory` | Will we hit the target by the date, and what would it take? |
 | `ht.data_quality` | Is this table fit to use? |
+| `ht.waiting_list` | Where will the waiting list be, who will have waited too long, and what activity reaches a target? |
 
 ### Occupancy against the beds there are
 
@@ -405,6 +406,45 @@ refuses nothing: unreadable dates, ends before starts, ends never recorded,
 dates with no time mixed in with real times, copied rows, one person in two
 places at once, thin weeks, and a group spelt two ways or renamed part-way.
 
+### Where will the waiting list be?
+
+```python
+made = ht.synthetic.make_waiting_list(seed=1)        # a list made patient by patient, with known rates
+result = ht.waiting_list(made.pathways, start="joined", clock_start="clock_start", end="ended",
+                         outcome="outcome", treated="treated", priority="priority", group="specialty",
+                         over=52, target=0, by="2028-03-31", period_end=made.end)
+result.headline["waited 52 weeks or more now"]
+result.headline["chance of meeting the target as now"]
+result.headline["treatments per week needed"]        # to have nobody over 52 weeks by the date, 8 times in 10
+result.details["treatment order"]                    # how likely someone is to be treated at each length of wait
+result.details["approaching thresholds"]             # already over, and crossing within 4 and 13 weeks
+```
+
+One row per pathway: when it joined this list, when it left (empty if still
+waiting), how it ended, and when the wait began if that was before it joined.
+The list is rolled forward a week at a time by weeks waited. How many are
+treated in a week and who is picked are kept apart. Who is picked is learned
+from the history as the chance of treatment at each length of wait, among
+those then waiting, so a list that has changed shape is still read correctly;
+and a change in who is picked never changes how many are treated.
+
+```python
+from hospitools import Scenario
+
+result = ht.waiting_list(made.pathways, start="joined", clock_start="clock_start", end="ended",
+                         outcome="outcome", treated="treated", priority="priority", period_end=made.end,
+                         scenarios=[Scenario("a tenth more", treatments=1.1),
+                                    Scenario("longest first", order="longest first"),
+                                    Scenario("check the list", validation=0.05)])
+result.details["scenarios"]
+```
+
+Thresholds are whatever you ask for (`thresholds=[18, 52]` by default): no
+national standard is built in, and a clock that pauses or restarts has to be
+worked out in your dates first. The forecast carries on the level of the weeks
+it learned from, with no season in it. See `ht.help("waiting_list")` for what
+it will not do.
+
 ## Charts
 
 Every result draws its own chart with `result.plot()`.
@@ -494,7 +534,8 @@ the right answer known.
 
 ## Planned
 
-Waiting lists next, then theatre sessions and clinics, then a written report
+Booked and unavailable patients and weekly counts for waiting lists next,
+then theatre sessions and clinics, then a written report
 from any result and a local app for people who do not use Python. The plans are in
 [dev/](dev/README.md), and changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
