@@ -114,7 +114,7 @@ def occupancy(
         first = read.period_start
         if first > last:
             raise ColumnError(f"period_start {first} is after the last time in the data ({last})")
-        in_progress_at_start = int(((data["start"] < first) & ~(data["end"] < first)).sum())
+        in_progress_at_start = int(((data["start"] < first) & ~(data["end"] <= first)).sum())  # ending exactly then is already gone, as in the count
     times = moments(first, last, step)  # each count is labelled with the moment it is taken at
     if len(times) == 0:
         raise ColumnError(f"the data covers less than one step of freq={freq!r}")

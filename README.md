@@ -3,13 +3,13 @@
 Analysis and simulation tools for hospital operations, in Python.
 
 Give it your own table, say which columns to use, and get an answer with its
-assumptions and checks attached. Eleven tools so far: bed occupancy,
+assumptions and checks attached. Twelve tools so far: bed occupancy,
 forecasting, a bed simulator, group comparison, control charts, time-to-event
 summaries, queueing formulas, an emergency department simulator, the effect of
-a change, the chance of meeting a target, and a report on whether a table is
-fit to use.
+a change, the chance of meeting a target, a report on whether a table is fit
+to use, and waiting lists.
 
-**Status: alpha (0.6).** The tools work and are tested against a synthetic
+**Status: alpha (0.7).** The tools work and are tested against a synthetic
 hospital whose true numbers are known. The interface may still change.
 
 A worked tour is in [examples/first_look.ipynb](examples/first_look.ipynb).

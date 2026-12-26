@@ -270,8 +270,14 @@ def _simulate(past: _Past, rates: _Rates, drawn: np.ndarray, scenario: Scenario,
     treated, unused, removed, added = (np.zeros((runs, weeks), dtype=np.int64) for _ in range(4))
     by_group = [np.flatnonzero(past.group_of == g) for g in range(groups)]
     done = past.treated.sum(axis=2)  # (history weeks, classes): treatments in each week of the history
-    joining, leaving, picking, more, rounding = (np.random.default_rng([seed, 20 + k]) for k in range(5))
-    up = rounding.random((runs, weeks, groups))  # for rounding a multiplied number of treatments, the same in every scenario
+    # One stream for each source of chance in each group, so that a scenario cannot shift the draws of anything it does
+    # not change: a draw uses more or fewer random numbers as the list it is made from grows or shrinks, and with one
+    # stream between them a change in one group moved every group after it. A group's streams are chosen by its data
+    # (how many are waiting, how many were on the list in the history), never by its name or its place in the order.
+    marks = [(int(past.current[cs].sum()), int(past.exposure[:, cs].sum())) for cs in by_group]
+    alike = [sum(1 for other in marks[:g] if other == marks[g]) for g in range(groups)]  # groups with the same data, told apart in order
+    streams = [[np.random.default_rng([seed, 20 + k, *marks[g], alike[g]]) for k in range(6)] for g in range(groups)]
+    up = np.stack([streams[g][5].random((runs, weeks)) for g in range(groups)], axis=2)  # for rounding a multiplied number of treatments, the same in every scenario
 
     def record(t):
         waiting[:, t] = np.stack([state[:, cs].sum(axis=(1, 2)) for cs in by_group], axis=1)
@@ -298,10 +304,11 @@ def _simulate(past: _Past, rates: _Rates, drawn: np.ndarray, scenario: Scenario,
             if part.validation and id(part) not in checked:  # a one-off check of the list, in the first week it holds
                 checked.add(id(part))
                 for g in np.flatnonzero(reach):
-                    struck = leaving.binomial(state[:, by_group[g]], part.validation)
+                    struck = streams[g][4].binomial(state[:, by_group[g]], part.validation)
                     state[:, by_group[g]] -= struck
                     removed[:, t] += struck.sum(axis=(1, 2))
         for g, cs in enumerate(by_group):
+            joining, leaving, picking, more = streams[g][:4]
             new = arriving[:, cs]
             if demand[g] < 1:
                 new = joining.binomial(new, demand[g])
@@ -877,7 +884,8 @@ def waiting_list(
         early, late, moved = drift(series)
         if moved:
             steady.append(f"{label} averaged {early:.1f} a week in the first half of the history and {late:.1f} in the second")
-    stale = int(past.current[:, :].sum(axis=0)[min(3 * max(int(np.flatnonzero((past.treated + past.removed).sum(axis=(0, 1)))[-1]), 1), past.current.shape[1] - 1):].sum())
+    longest_exit = int(np.flatnonzero((past.treated + past.removed).sum(axis=(0, 1)))[-1])  # the longest anyone who left had waited
+    stale = int(past.current.sum(axis=0)[3 * max(longest_exit, 1):].sum())  # an empty slice, and so nobody, if no one has waited that long
     checks = [
         Check(
             "enough history to learn the rates from",

@@ -122,6 +122,7 @@ def data_quality(
 
     n = len(table)
     found: list[tuple[str, bool, int, str]] = []  # check, passed, rows affected, detail
+    not_rows: set[str] = set()  # checks whose count is of something other than rows, and so has no share of rows
 
     def report(name: str, mask=None, bad: str = "", good: str = "", passed: bool | None = None, rows: int | None = None):
         """Record one check. ``mask`` marks the rows at fault; a check with no rows to mark gives ``passed`` itself."""
@@ -183,6 +184,7 @@ def data_quality(
             weeks = pd.DataFrame({"week": counts.index, "rows": counts.to_numpy(), "usual": usual.to_numpy(), "looks incomplete": thin})
             weeks = weeks[whole].reset_index(drop=True)  # a part-week at either end is not a thin week, and is not shown as one
             listed = ", ".join(f"{w:%Y-%m-%d}" for w in counts.index[thin][:6]) + (f" and {int(thin.sum()) - 6} more" if thin.sum() > 6 else "")
+            not_rows.add("every week has about the usual number of rows")  # it counts weeks
             report(
                 "every week has about the usual number of rows", passed=not thin.any(), rows=int(thin.sum()),
                 bad=f"{int(thin.sum())} weeks have under half the usual number of rows: weeks starting {listed}. If data are "
@@ -261,8 +263,11 @@ def data_quality(
                 )
         if person:
             people = table[person]
-            usable = both & people.notna()
-            ordered = pd.DataFrame({"person": people[usable], "start": starts[usable], "end": ends[usable]}).sort_values(["person", "start"], kind="stable")
+            # a row with no end is still open, and anything that starts after it overlaps it
+            still_open = starts.notna() & ends.isna()
+            usable = (both | still_open) & people.notna()
+            until = ends.where(~still_open, pd.Timestamp.max.floor("D"))
+            ordered = pd.DataFrame({"person": people[usable], "start": starts[usable], "end": until[usable]}).sort_values(["person", "start"], kind="stable")
             overlapping = (ordered["person"] == ordered["person"].shift()) & (ordered["start"] < ordered.groupby("person")["end"].cummax().shift())
             flagged = pd.Series(False, index=table.index)
             flagged.loc[ordered.index[overlapping.to_numpy()]] = True
@@ -346,7 +351,7 @@ def data_quality(
             )
 
     out = pd.DataFrame(found, columns=["check", "passed", "rows", "what it means"])
-    out.insert(3, "share of rows", out["rows"] / n)
+    out.insert(3, "share of rows", (out["rows"] / n).where(~out["check"].isin(not_rows)))
     checks = [Check(name, passed, detail) for name, passed, _, detail in found]
     failed = int((~out["passed"]).sum())
     headline = {

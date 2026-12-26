@@ -140,9 +140,14 @@ def queue(
             "same unit of time"
         )
 
-    needed = least
-    while _row(arrivals, service, needed, within)["share waiting no longer than the limit"] < target:
+    # Erlang B is worked up one server at a time, so the search carries it along and does not start again at each step
+    needed, blocked = least, erlang_b(load, least)
+    while True:
+        wait = blocked / (1 - (load / needed) * (1 - blocked))
+        if 1 - wait * math.exp(-((needed - load) / service) * within) >= target:
+            break
         needed += 1
+        blocked = load * blocked / (needed + load * blocked)
     low = max(1, min(least, servers or least) - 2)
     high = max(needed, servers or needed) + 3
     table = pd.DataFrame([_row(arrivals, service, n, within) for n in range(low, high + 1)])

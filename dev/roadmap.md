@@ -254,6 +254,12 @@ Different from the first plan, and why:
 
 Carried forward from this round: what would keep a target met after the date; a service that treats after a set time (the number treated then follows the list, and is not a number of places).
 
+Raised by a second review and not done here, with where each goes:
+
+- `Scenario` now carries settings for three simulators in one flat class, and sessions and clinics will add more. Before 0.8.0 adds any: decide how settings are grouped by simulator (documented sections at least; constructors per simulator if that reads better), keeping every existing call working.
+- A linter and a type checker in the tests on GitHub, and a `py.typed` marker: with the interface review in 0.11.0. The workflow file is edited on the GitHub website.
+- The larger modules (`beds`, `ed`, `forecast` at about 1,300 lines, `waiting_list` at 900) stay as they are; `waiting_list` is split when booked dates and counts go in, if it passes about 1,200.
+
 ## 0.7.2: waiting lists, second part
 
 
