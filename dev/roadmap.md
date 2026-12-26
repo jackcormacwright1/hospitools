@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.7.0 is on PyPI.
+Status at the time of writing: 0.7.0 is on PyPI; 0.7.1 is built and waiting to be released.
 
 Two rules shape everything below.
 
@@ -178,7 +178,8 @@ the whole set of tools is there to be described.
 |---|---|
 | 0.6.0 | `impact`, `trajectory`, `data_quality`; noise and mess in the synthetic hospital |
 | 0.7.0 | Waiting lists: pathways, the three orders, removals, thresholds, forecast, activity search |
-| 0.7.1 | Waiting lists: booked and unavailable patients, input from counts |
+| 0.7.1 | Review fixes for waiting lists |
+| 0.7.2 | Waiting lists: booked and unavailable patients, input from counts |
 | 0.8.0 | Sessions: theatre lists first, clinics as a second mode |
 | 0.9.0 | A write-up from any result, and a local app for people who do not use Python |
 | 0.10.0 | Tools that feed each other |
@@ -235,7 +236,7 @@ recorded in. The waiting-list tool is tested for all three from the start.
 - [x] Three orders: as now, longest first, priority then longest
 - [x] Removals without treatment as a separate way of leaving
 - [x] Approaching thresholds: already over, crossing within 4 and 13 weeks
-- [x] A target with a chance: the activity that meets it with a stated confidence, the activity that holds the list level, and the activity that holds the target afterwards
+- [x] A target with a chance: the activity that meets it with a stated confidence, and the activity that holds the list level (what would hold the target afterwards was claimed in 0.7.0 and withdrawn in 0.7.1: it needs a forecast of its own)
 - [x] Four new `Scenario` settings: `treatments`, `removals`, `validation`, `order`
 - [x] A synthetic list made patient by patient by separate code, with known rates, and a way to change them part-way through
 - [x] Permanent properties, each a test: every week reconciles; nobody is treated who is not there; with no exits everyone ages a week; the order never changes the size of the list; an impossible target is said to be impossible; never negative; same answer in any row order
@@ -245,14 +246,22 @@ Different from the first plan, and why:
 - Parameter uncertainty is in every run (each re-reads the history from its own resampling of the weeks) and not a separate `refits` argument. It costs nothing extra here, so there is no reason to let it be turned off.
 - Additions have no season. The first plan said they would. Resampling recent weeks was the honest first version: a season needs at least two years of pathways, which most extracts of a list do not hold. A driver or a forecast of additions can be passed in once tools feed each other (0.10.0).
 
-## 0.7.1: waiting lists, second part
+## 0.7.1: review fixes (built, not yet released)
+
+- [x] Seven faults in `waiting_list` and one in the synthetic list, found by independent review of 0.7.0, each with a regression test
+- [x] Bands of weeks waited made by joining neighbours that agree, so weeks in which nobody is treated are kept apart
+- [x] The search tries down to no treatments
+
+Carried forward from this round: what would keep a target met after the date; a service that treats after a set time (the number treated then follows the list, and is not a number of places).
+
+## 0.7.2: waiting lists, second part
+
 
 - [ ] `booked`: a date already given. Booked patients are treated on their date and are out of the draw
 - [ ] `available_from`: not in the draw before this date
 - [ ] Input from weekly counts with a snapshot of the list by weeks waited, for those without pathways
-- [ ] Review fixes for 0.7.0
 
-Deferred beyond 0.7.1: a third input (weekly flows with a present breakdown by weeks waited and nothing else); a changing mix of additions by age and priority; removals aimed at an age or a group; groups that share capacity.
+Deferred beyond 0.7.2: a third input (weekly flows with a present breakdown by weeks waited and nothing else); a changing mix of additions by age and priority; removals aimed at an age or a group; groups that share capacity.
 
 ## 0.8.0: sessions
 

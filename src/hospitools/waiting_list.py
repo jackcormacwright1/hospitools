@@ -29,8 +29,9 @@ _MIN_HISTORY = 8  # weeks of history, at the very least, to learn rates from
 _MIN_EXITS = 60  # treatments in a band of weeks waited before it is given a rate of its own
 _MIN_REMOVALS = 30  # and removals, which are fewer, so their bands are wider
 _MIN_OWN = 20  # exits before a priority within a group is given rates of its own at all
+_CLEARLY_UNLIKE = 10.83  # two bands this far apart would agree by chance one time in a thousand
 _MULTIPLIERS = (1.0, 1.05, 1.1, 1.15, 1.2, 1.3, 1.4, 1.5, 1.75, 2.0, 2.5, 3.0)  # of present activity, tried in the search
-_FEWER = (0.5, 0.6, 0.7, 0.8, 0.9, 0.95)  # tried as well when the target is already likely to be met
+_FEWER = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95)  # tried as well when the target is already likely to be met
 
 
 @dataclass
@@ -100,16 +101,42 @@ def _lay_out(data: pd.DataFrame, now: pd.Timestamp, history: int, thresholds, ho
     return _Past(now, classes, group_of, groups, current, exposure, treated, removed, added, sizes, over, labelled)
 
 
-def _bands(events: np.ndarray, enough: int) -> np.ndarray:
-    """Where to cut weeks waited into bands, each with ``enough`` events in the history to give it a rate of its own."""
-    edges, running = [0], 0
-    for age, count in enumerate(events):
-        running += count
-        if running >= enough and age + 1 < len(events):
-            edges.append(age + 1)
-            running = 0
-    if running < enough and len(edges) > 1:
-        edges.pop()  # too few in the last band: it joins the one before
+def _unlike(events_a, waiting_a, events_b, waiting_b) -> float:
+    """How strongly two neighbouring bands disagree about the rate: twice the log of the likelihood ratio, 0 if they agree."""
+    waiting = waiting_a + waiting_b
+    if waiting_a <= 0 or waiting_b <= 0:
+        return 0.0  # a band nobody was in says nothing against its neighbour
+    rate = (events_a + events_b) / waiting
+    total = 0.0
+    for events, on_list in ((events_a, waiting_a), (events_b, waiting_b)):
+        if events > 0:
+            total += events * np.log(events / (on_list * rate))
+    return 2.0 * total
+
+
+def _bands(events: np.ndarray, waiting: np.ndarray, enough: int) -> np.ndarray:
+    """Where to cut weeks waited into bands, each with a rate of its own.
+
+    Every week waited starts as its own band, and the two neighbours that agree best are joined, again and again. A
+    band is left alone once it has ``enough`` events. A band with fewer is also left alone if it clearly disagrees with
+    both neighbours: weeks in which plenty of people waited and nobody was treated are evidence that nobody is treated
+    then, and joining them to the weeks after would spread treatment back onto people who never get it.
+    """
+    edges = list(range(len(events)))
+    counts, on_list = [float(v) for v in events], [float(v) for v in waiting]
+    while len(edges) > 1:
+        best, where = None, None
+        for k in range(len(edges) - 1):
+            if counts[k] >= enough and counts[k + 1] >= enough:
+                continue
+            gap = _unlike(counts[k], on_list[k], counts[k + 1], on_list[k + 1])
+            if best is None or gap < best:
+                best, where = gap, k
+        if best is None or best > _CLEARLY_UNLIKE:
+            break
+        counts[where] += counts.pop(where + 1)
+        on_list[where] += on_list.pop(where + 1)
+        edges.pop(where + 1)
     return np.array(edges)
 
 
@@ -138,7 +165,7 @@ def _learn(past: _Past, weights: np.ndarray) -> _Rates:
         waiting = weights @ past.exposure[:, members].sum(axis=1)
         cuts = {}
         for name, rate, counts, enough in (("pick", pick, past.treated, _MIN_EXITS), ("leave", leave, past.removed, _MIN_REMOVALS)):
-            edges = _bands(counts[:, members].sum(axis=(0, 1)), enough)
+            edges = _bands(counts[:, members].sum(axis=(0, 1)), past.exposure[:, members].sum(axis=(0, 1)), enough)
             events = weights @ counts[:, members].sum(axis=1)
             by_band = np.add.reduceat(events, edges, axis=1) / np.maximum(np.add.reduceat(waiting, edges, axis=1), 1)
             rate[:, c] = np.repeat(by_band, np.diff(np.r_[edges, ages]), axis=1)
@@ -462,9 +489,9 @@ def waiting_list(
             )
 
     # ---- the table ---------------------------------------------------------------------------
-    if outcome is None and treated not in (None, True):
+    if outcome is None and treated is not None and treated is not True:
         raise ValueError("treated= names values of the outcome column, and no outcome column was given. Pass treated=True to say every exit was a treatment")
-    if outcome is not None and treated in (None, True):
+    if outcome is not None and (treated is None or treated is True):
         raise ValueError(f"say which values of {outcome!r} mean the patient was treated: treated='...' or a list of them")
     roles = {"start": start, "end": end} | {role: column for role, column in (("clock", clock_start), ("outcome", outcome), ("priority", priority), ("group", group)) if column}
     data = resolve_columns(table, list(roles), roles, datetimes=["start", "end"] + (["clock"] if clock_start else []))
@@ -493,7 +520,7 @@ def waiting_list(
         refuse_group_called_all(data["group"].unique(), group)
     labelled = treated is not None
     if outcome:
-        wanted = [treated] if isinstance(treated, (str, int, float)) else list(treated)
+        wanted = [treated] if pd.api.types.is_scalar(treated) else list(treated)
         seen_values = set(data.loc[data["end"].notna(), "outcome"].dropna().unique())
         unknown_end = data["end"].notna() & data["outcome"].isna()
         if unknown_end.any():
@@ -602,7 +629,7 @@ def waiting_list(
     if labelled:
         headline["treated per week"] = round(per_week["treated"], 1)
         headline["removed untreated per week"] = round(per_week["removed"], 1)
-        headline["treatments per week that would hold the list level"] = round(per_week["added"] - per_week["removed"], 1)
+        headline["treatments per week that would hold the list level"] = round(max(0.0, per_week["added"] - per_week["removed"]), 1)
     else:
         headline["left per week"] = round(per_week["removed"], 1)
     headline[f"waiting on {last}"] = int(round(size[-1]))
@@ -673,7 +700,7 @@ def waiting_list(
     if scenarios:
         rows = [{"scenario": "baseline", f"waiting on {last}": int(round(size[-1])), "range": span(size_low[-1], size_high[-1]),
                  **{f"{n} weeks or more": int(round(np.median(base.over[:, -1, k]))) for k, n in enumerate(thresholds)},
-                 "treated per week": round(float(base.treated.mean()), 1)}]
+                 **({"treated per week": round(float(base.treated.mean()), 1)} if labelled else {})}]
         for scenario in scenarios:
             future = run(scenario)
             ends = future.waiting.sum(axis=2)[:, -1]
@@ -685,8 +712,9 @@ def waiting_list(
                 row[f"{n} weeks or more"] = int(round(np.median(future.over[:, -1, k])))
                 row[f"change in {n} weeks or more"] = int(round(shift[0]))
                 row[f"{n} weeks or more change range"] = span(shift[1], shift[2])
-            row["treated per week"] = round(float(future.treated.mean()), 1)
-            row["treatments with nobody to give them to, per week"] = round(float(future.unused.mean()), 1)
+            if labelled:
+                row["treated per week"] = round(float(future.treated.mean()), 1)
+                row["treatments with nobody to give them to, per week"] = round(float(future.unused.mean()), 1)
             rows.append(row)
         details["scenarios"] = pd.DataFrame(rows)
         details["scenario definitions"] = describe(scenarios)
@@ -739,16 +767,20 @@ def waiting_list(
             "against now": ladder,
             "chance of meeting the target": [tried[m] for m in ladder],
         })
-        falls = max((tried[a] - tried[b] for a, b in zip(ladder, ladder[1:])), default=0.0)
-        helps = falls <= 0.05
+        # a fall from one level to the next counts only beyond what a finite number of futures would show by chance
+        def slack(a, b):
+            return 0.05 + 2 * np.sqrt((tried[a] * (1 - tried[a]) + tried[b] * (1 - tried[b])) / runs)
+
+        falls = max((tried[a] - tried[b] for a, b in zip(ladder, ladder[1:]) if tried[a] - tried[b] > slack(a, b)), default=0.0)
+        helps = falls == 0
         headline["chance of meeting the target as now"] = round(chance_now, 2)
         if needed is not None and helps:
             future = run(activity=needed)
-            after = slice(max(by_week - 4, 0), by_week)
+            lately = slice(max(by_week - 4, 0), by_week)
             headline["treatments per week needed"] = round(float(per_week["treated"] * needed), 1)
             headline["more than now" if needed >= 1 else "fewer than now"] = round(float(per_week["treated"] * abs(needed - 1)), 1)
             headline["chance with that many"] = round(tried[needed], 2)
-            headline["treatments per week to hold it there afterwards"] = round(float((future.added[:, after] - future.removed[:, after]).mean()), 1)
+            headline["net additions per week approaching the target date"] = round(float((future.added[:, lately] - future.removed[:, lately]).mean()), 1)
         elif helps:
             headline["treatments per week needed"] = (
                 f"not reached with up to {max(ladder):g} times as many: the best chance was {max(tried.values()):.0%}"
@@ -790,6 +822,11 @@ def waiting_list(
             "Leaving untreated is a chance each week that depends on how long someone has waited, learned the same way. Nobody "
             "leaves twice: those removed in a week are not in that week's draw for treatment.",
         ]
+        if per_week["added"] < per_week["removed"]:
+            assumptions.append(
+                f"More left untreated ({per_week['removed']:.1f} a week) than joined ({per_week['added']:.1f}), so at recent rates the "
+                "list shrinks with no treatments at all. The treatments that would hold it level are given as 0."
+            )
         if order != "as now":
             assumptions.append(f"Treatment is in the order {order!r} throughout, not the order the history shows.")
     else:
@@ -809,7 +846,14 @@ def waiting_list(
         assumptions.append(
             f"The search multiplies treatments in every week" + (f" and every {group!r}" if group else "") + " by the same amount, "
             f"keeps the order of treatment as {order!r}, and looks for the least that meets the target in {confidence:.0%} of futures. "
+            "The least tried is no treatments at all. "
             f"The target is judged at the end of the first week to finish on or after {as_moment(by, 'by'):%Y-%m-%d}: {edges[used + by_week]:%Y-%m-%d}."
+        )
+    if "net additions per week approaching the target date" in headline:
+        assumptions.append(
+            "Net additions approaching the target date are additions less untreated removals over the last four simulated weeks "
+            "before it (fewer if the date is nearer), at the activity found. They are not the activity that would keep the "
+            "target met afterwards: that was not tested, and for a target on long waits it depends on who is treated."
         )
     if rates.pooled.any() and (priority or group):
         few = past.classes[rates.pooled]
@@ -861,7 +905,7 @@ def waiting_list(
             f"{base.unused.mean():.1f} treatments a week, on average, had no one left to take them: the list empties in some "
             "futures. The forecast of treatments is then lower than the history's, and the list cannot go below nothing",
         ))
-    copied = copied_rows_check(table, len(table))
+    copied = copied_rows_check(table, len(set(roles.values())))
     if copied:
         checks.append(copied)
 
