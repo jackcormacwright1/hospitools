@@ -653,8 +653,10 @@ def make_waiting_list(seed: int = 0, weeks: int = 104, start: str = "2025-04-07"
         scenario should give: ``{"week": 104, "treatments": 1.1}`` does a
         tenth more treatments from week 104. Also understood:
         ``"additions"`` (a multiplier), ``"removals"`` (a multiplier) and
-        ``"order"`` (``"longest first"``). The additions, and everything
-        before the change, are the same as without it.
+        ``"order"`` (``"longest first"``). Everything before the change is
+        the same as without it, pathway for pathway, and so is everyone who
+        joins after it, apart from those a change in additions adds or
+        takes away.
 
     Examples
     --------
@@ -685,30 +687,32 @@ def make_waiting_list(seed: int = 0, weeks: int = 104, start: str = "2025-04-07"
 
     arrivals, picking, leaving = (np.random.default_rng([seed, 10 + k]) for k in range(3))
 
-    def people(count, week_start, opening=False):
+    more_arrivals = np.random.default_rng([seed, 13])  # extra pathways have a stream of their own, so adding them moves nobody else
+
+    def people(count, week_start, opening=False, rng=arrivals):
         """Draw ``count`` people joining in the week from ``week_start`` (or already waiting at it, for the opening list)."""
-        joined = week_start + pd.to_timedelta(arrivals.uniform(0, 7, count), unit="D")
-        already = np.where(arrivals.random(count) < truth["share_joining_with_time_on_the_clock"],
-                           arrivals.gamma(2.0, truth["mean_weeks_already_waited"] / 2.0, count), 0.0)
+        joined = week_start + pd.to_timedelta(rng.uniform(0, 7, count), unit="D")
+        already = np.where(rng.random(count) < truth["share_joining_with_time_on_the_clock"],
+                           rng.gamma(2.0, truth["mean_weeks_already_waited"] / 2.0, count), 0.0)
         if opening:  # people on the list at the outset joined some weeks ago
-            joined = week_start - pd.to_timedelta(arrivals.exponential(16.0, count) * 7, unit="D")
+            joined = week_start - pd.to_timedelta(rng.exponential(16.0, count) * 7, unit="D")
         return pd.DataFrame({
             "joined": joined,
             "clock_start": joined - pd.to_timedelta(already * 7, unit="D"),
-            "priority": arrivals.choice(list(truth["priorities"]), size=count, p=list(truth["priorities"].values())),
-            "specialty": arrivals.choice(names, size=count, p=list(truth["specialties"].values())),
+            "priority": rng.choice(list(truth["priorities"]), size=count, p=list(truth["priorities"].values())),
+            "specialty": rng.choice(names, size=count, p=list(truth["specialties"].values())),
         })
 
     # everyone who will ever join is drawn first, so that a change made part-way through cannot alter who arrives
     opening = people(int(round(truth["opening_weeks_of_additions"] * truth["additions_per_week"])), origin, opening=True)
     counts = arrivals.poisson(truth["additions_per_week"], total)
-    extra = arrivals.poisson(truth["additions_per_week"] * max(float(after.get("additions", 1.0)) - 1.0, 0.0), total)
+    extra = more_arrivals.poisson(truth["additions_per_week"] * max(float(after.get("additions", 1.0)) - 1.0, 0.0), total)
     thinned = arrivals.random((total, int(counts.max()) + 1))
     joining = []
     for w in range(total):
         changed = change_at is not None and w - run_in >= change_at
         batch = people(int(counts[w]), origin + w * week)
-        more = people(int(extra[w]), origin + w * week)
+        more = people(int(extra[w]), origin + w * week, rng=more_arrivals)
         if changed and after.get("additions", 1.0) < 1:
             batch = batch[thinned[w, : len(batch)] < after["additions"]]
         joining.append(pd.concat([batch, more]) if changed and after.get("additions", 1.0) > 1 else batch)

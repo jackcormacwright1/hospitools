@@ -25,6 +25,8 @@ def _shown(value) -> str:
     """
     if isinstance(value, bool) or not isinstance(value, (float, np.floating)) or not math.isfinite(value) or value == int(value):
         return str(int(value)) if isinstance(value, (float, np.floating)) and math.isfinite(value) else str(value)
+    if abs(value) < 1e-4:
+        return f"{value:.3g}"  # too small to show in decimal places without it reading as nothing
     places = min(max(3 - math.floor(math.log10(abs(value))), 1), 6)
     return f"{value:.{places}f}".rstrip("0").rstrip(".")
 
@@ -192,7 +194,7 @@ class Result:
         for name, table in self.details.items():
             title = "".join(c for c in str(name) if c not in "[]:*?/\\")[:31].strip() or "Detail"
             title = title[0].upper() + title[1:]
-            while title in sheets:  # two details whose names shorten to the same thing
+            while title.lower() in {used.lower() for used in sheets}:  # two names that shorten to the same thing, or differ only in case: one sheet to Excel
                 title = title[:28] + f" {len(sheets)}"
             sheets[title] = table
 

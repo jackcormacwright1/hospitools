@@ -845,14 +845,17 @@ code("""
 plan = ht.waiting_list(made.pathways, **columns, over=52, target=0, by="2028-03-31", confidence=0.8)
 for name in ("target", "chance of meeting the target as now", "treatments per week needed", "more than now",
              "chance with that many", "treatments per week that would hold the list level",
-             "treatments per week to hold it there afterwards"):
+             "net additions per week approaching the target date"):
     print(f"{name}: {plan.headline.get(name)}")
 """)
 md("""
-Three different figures, and they are often confused: the treatments a week
-that stop the list growing, the number that clears the backlog by the date,
-and the number that holds the target once it is met. The table behind them
-is the chance of meeting the target at each level of activity tried.
+Two figures that are often confused: the treatments a week that stop the
+list growing at recent rates, and the number that clears the backlog by the
+date. The last line is additions less removals in the weeks before the date.
+It can be below nothing, and it is not the activity that keeps the target
+met afterwards: that takes a forecast of its own, from the list as it will
+then be. The table behind them is the chance of meeting the target at each
+level of activity tried, from no treatments at all upwards.
 """)
 code("""
 plan.details["activity needed"].round(2)

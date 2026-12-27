@@ -21,6 +21,7 @@ import pandas as pd
 
 from hospitools.calendars import holiday_groups
 from hospitools.charts import Chart, Layer
+from hospitools._stats import t_quantile
 from hospitools._core import monday_of, read_intervals, record_settings, steps, whole_weeks
 from hospitools.columns import MISSING_GROUP, ColumnError, as_moment, is_share as _is_share, refuse_group_called_all, copied_rows_check, finite_numbers, resolve_columns, whole_number
 from hospitools.results import Check, Result
@@ -472,19 +473,6 @@ def _read_changes(changes, dates, future, freq):
 def _when(moment: pd.Timestamp, freq: str) -> str:
     """A moment as text, to the hour when forecasting by the hour: two changes on one day are two changes."""
     return f"{moment:%Y-%m-%d %H:%M}" if freq == "h" else f"{moment:%Y-%m-%d}"
-
-
-def _t_quantile(p: float, df: int) -> float:
-    """A quantile of Student's t, to allow for a spread worked out from only a handful of values."""
-    from statistics import NormalDist
-
-    z = NormalDist().inv_cdf(p)
-    return (
-        z
-        + (z**3 + z) / (4 * df)
-        + (5 * z**5 + 16 * z**3 + 3 * z) / (96 * df**2)
-        + (3 * z**7 + 19 * z**5 + 17 * z**3 - 15 * z) / (384 * df**3)
-    )
 
 
 def _by_group(table, group, **arguments):
@@ -1020,7 +1008,7 @@ def forecast(
             # how far the total over a whole horizon was out, fold by fold: errors on single steps partly cancel,
             # so this is much narrower than adding the steps' own ranges up
             out_by = float(np.sqrt(np.mean(chosen_errors.sum(axis=1) ** 2)))
-            reach = _t_quantile(1 - (1 - level) / 2, folds) * out_by
+            reach = t_quantile(1 - (1 - level) / 2, folds) * out_by
             bottom = point.sum() - reach
             headline["forecast total range"] = f"{max(bottom, 0.0) if never_negative else bottom:,.0f} to {point.sum() + reach:,.0f}"
             total_range = (max(bottom, 0.0) if never_negative else bottom, point.sum() + reach)

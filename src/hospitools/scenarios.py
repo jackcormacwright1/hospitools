@@ -111,7 +111,7 @@ class Scenario:
         for label in ("admissions", "stay"):
             value = getattr(self, label)
             ends = tuple(value) if isinstance(value, (tuple, list)) else (value, value)
-            if len(ends) != 2 or any(isinstance(v, bool) or not isinstance(v, (int, float)) or v != v for v in ends):
+            if len(ends) != 2 or any(isinstance(v, (bool, np.bool_)) or not isinstance(v, (int, float, np.integer, np.floating)) or not np.isfinite(v) for v in ends):
                 raise ValueError(f"{label} must be a number, or a lowest and a highest such as (0.85, 0.95); got {value!r}")
             if ends[0] > ends[1]:
                 raise ValueError(f"the range for {label} must have the lower number first, got {value!r}")
@@ -233,7 +233,8 @@ class Scenario:
         that renaming a ward cannot either: that is the form random numbers
         are drawn by.
         """
-        content = (self.admissions, self.stay, tuple(sorted(self.divert.items())), self.long_stay, self.groups if groups else None,
+        # groups in sorted order: the same groups named in another order are the same change
+        content = (self.admissions, self.stay, tuple(sorted(self.divert.items())), self.long_stay, tuple(sorted(self.groups)) if groups and self.groups else None,
                    str(self.starts), str(self.ends))
         if self.staff is not None:  # added to the key only when used, so that every key from before it existed is unchanged
             content += (self.staff,)

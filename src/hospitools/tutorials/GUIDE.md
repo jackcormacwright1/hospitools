@@ -466,15 +466,18 @@ shows. `details["approaching thresholds"]`: already over each threshold, and
 crossing within 4 and 13 weeks. `details["flows"]`: additions, treatments
 and removals in each week learned from. With a target: the chance of meeting
 it as things are, the treatments a week that meet it with the confidence
-asked, how many a week would hold the list level, how many would hold the
-target afterwards, and `details["activity needed"]`, the chance at each
-level tried.
+asked (which may be none), how many a week would hold the list level at
+recent rates, additions less removals in the weeks before the date, and
+`details["activity needed"]`, the chance at each level tried. What would
+keep the target met afterwards is a separate question, not answered here.
 
 **How it works.** The list is rolled forward a week at a time by weeks
 waited. How many are treated in a week comes from the history. Who is picked
 is separate: treatments are shared out in proportion to how likely each
 person was to be treated at their length of wait, without ever taking more
-than are there. So a change in who is picked never changes how many are
+than are there. Weeks waited are joined into bands where they agree, and
+kept apart where they clearly do not, so weeks in which nobody is ever
+treated keep a chance of nothing. So a change in who is picked never changes how many are
 treated, and with the same additions the size of the list is the same in
 every order.
 
@@ -483,7 +486,7 @@ quarter or more is better, and a check says when there is less.
 
 **Will not work when**
 - you only have weekly totals. It needs one row per pathway. Counts are
-  planned for 0.7.1;
+  planned for 0.7.2;
 - the table holds only those waiting now. Without the pathways that left
   there are no rates to learn;
 - it does not say how pathways ended. Exits are then counted and carried
@@ -494,7 +497,10 @@ quarter or more is better, and a check says when there is less.
 - activity changed part-way through the history. A check fails; shorten
   `history` to the weeks since;
 - patients are booked ahead or unavailable for a time. Everyone waiting is
-  taken to be available. Planned for 0.7.1;
+  taken to be available. Planned for 0.7.2;
 - groups share theatres or staff. Each group keeps its own treatments;
+- patients are treated after a set time and not from a set number of places.
+  The number treated in a week comes from the history, so a busy week of
+  joining leaves some waiting longer than anyone has;
 - you want the standard applied. A clock that pauses, stops or restarts must
   already be worked out in `clock_start` and `end`.

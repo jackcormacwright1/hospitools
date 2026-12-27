@@ -1,5 +1,113 @@
 # Changelog
 
+## 0.7.1 (unreleased)
+
+Faults found by two reviews of 0.7.0: one that ran `waiting_list` against cases
+with known answers, and one that read the code of the whole package.
+
+### Fixed
+
+- **The learned order of treatment could invent long waits.** Ten joining a
+  week and every one treated exactly five weeks later was forecast with 17
+  people waiting six weeks or more, a range of 13 to 22, and every check
+  passing. Weeks waited were joined into bands until each held enough
+  treatments, which joined the weeks before five, in which nobody is ever
+  treated, to week five, and so gave some of the treatments to people who
+  never get them. Bands are now made the other way: every week waited
+  starts on its own, and the two neighbours that agree best are joined,
+  until each band has enough events or clearly disagrees with both
+  neighbours (by chance, one time in a thousand). Weeks in which plenty
+  waited and nobody was treated stay a band of their own with a chance of
+  nothing. Removals are banded the same way.
+- **The search stopped at half of present activity.** Asked for at most 130
+  waiting, where two treatments a week would do, it said five; it said five
+  where none were needed. It now tries down to no treatments at all.
+- **"Treatments per week to hold it there afterwards" promised what was not
+  tested.** It was additions less removals in the weeks before the date,
+  which cannot say whether a target on long waits stays met. It is now
+  called what it is, `net additions per week approaching the target date`,
+  and the assumptions say that keeping the target met was not tested.
+- **A list that shrinks untreated gave negative treatments.** "Treatments
+  per week that would hold the list level" was -3. It is 0, and the
+  assumptions say the list shrinks with no treatments at all.
+- **Copied rows were not reported.** The check was given the number of rows
+  where it wanted the number of columns used, so it never ran.
+- **`treated=1` was refused where `treated=[1]` worked**, because 1 was
+  taken for `True`. `treated=True` still means every exit, and only with no
+  `outcome` column.
+- **With no outcomes, the scenario table reported 0 treated a week.** The
+  columns about treatments are left out when nothing is known of them.
+- **`synthetic.make_waiting_list(after={"additions": ...})` changed the
+  history before the change.** Extra pathways drew from the same stream of
+  random numbers as everyone else. They have their own, so everything
+  before the change is the same pathway for pathway, and everyone who joined
+  still joins. Lists made without `after` are unchanged.
+
+- **The search could refuse a figure because of scatter.** Two levels of
+  activity under 1% apart gave chances of 0.775 and 0.710 from 200 futures,
+  and that was read as more activity making things worse. Found while
+  checking these fixes. A fall now counts only beyond what that many futures
+  would show by chance.
+
+Found by a second review, which read the code of 0.7.0:
+
+- **A scenario in one group moved the forecast of every other group.**
+  Groups drew from the same streams of random numbers, and a draw uses more
+  or fewer of them as the list it is made from grows or shrinks; a one-off
+  check of the list also drew from the stream for ordinary removals. Each
+  group now has its own stream for each source of chance, chosen by the
+  group's data and not by its name or its place in the order. A scenario
+  for one specialty leaves the others exactly as they were, run by run, and
+  renaming the groups changes no number.
+- **`forecast` widened its ranges with an approximation to Student's t**
+  that fell short when a method had been tested on very few earlier
+  periods: 5.57 where the exact figure is 6.31 with one, 2.88 for 2.92 with
+  two, and under 0.002 out from four. It now uses the exact one that
+  `impact` and `trajectory` use, from one shared module. Forecast ranges
+  from one or two earlier tests are wider; others move in the third decimal
+  place or not at all.
+- **`Scenario`**: `admissions` and `stay` refused numpy numbers that every
+  other setting takes, and accepted infinity. The same groups named in
+  another order gave a different key.
+- **`data_quality`**: a row that starts while an open row for the same
+  person is still running was not counted as an overlap; only rows with an
+  end were looked at. And the check for thin weeks, which counts weeks,
+  showed that count as a share of rows: the share is now left empty.
+- **`occupancy`**: a stay ending exactly as the period starts was reported
+  as in progress at the start, though it was rightly left out of the count.
+- **Printing**: a headline value below 0.0001 printed as 0. **Excel**: two
+  details whose names differ only in case were given the same sheet, which
+  Excel refuses.
+- **`queue`** worked Erlang's formula up from nothing for each number of
+  servers it tried. It now carries it along: the same answers, in one pass.
+- README said eleven tools and alpha (0.6); two principles were numbered 16.
+
+Looked at and left: the emergency department's check of its own queue
+against the formula, run in every call, takes under a tenth of a second.
+
+### Changed
+
+- **Every `waiting_list` forecast moves a little**, within its own range,
+  because the random numbers are now drawn group by group.
+- The bands in `details["treatment order"]` and `details["removals"]` are
+  different, so forecasts of the long waits move a little. On the synthetic
+  list the forecast a year out moved from 4,954 to 4,951 waiting and from
+  167 to 158 waiting 52 weeks or more.
+
+### How it tested
+
+On 120 synthetic lists the 90% ranges held what happened 86% to 89% of the
+time, as before. The reviewer's theatre example (144 waiting, two sessions a
+week for twelve weeks, three booking patterns) gives the three reference
+answers exactly, in 0.7.0 and here.
+
+### Known limits
+
+- The number treated in a week comes from the history, not from how long
+  each person has waited. A service that treats everyone after a set time is
+  forecast with the right list and the right order, but a busy week of
+  joining leaves a few waiting longer than anyone has in the history.
+
 ## 0.7.0
 
 Waiting lists.
