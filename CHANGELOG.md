@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.1 (unreleased)
+## 0.7.1
 
 Faults found by two reviews of 0.7.0: one that ran `waiting_list` against cases
 with known answers, and one that read the code of the whole package.

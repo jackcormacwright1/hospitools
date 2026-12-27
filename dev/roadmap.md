@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.7.0 is on PyPI; 0.7.1 is built and waiting to be released.
+Status at the time of writing: 0.7.1 is on PyPI.
 
 Two rules shape everything below.
 
@@ -246,7 +246,7 @@ Different from the first plan, and why:
 - Parameter uncertainty is in every run (each re-reads the history from its own resampling of the weeks) and not a separate `refits` argument. It costs nothing extra here, so there is no reason to let it be turned off.
 - Additions have no season. The first plan said they would. Resampling recent weeks was the honest first version: a season needs at least two years of pathways, which most extracts of a list do not hold. A driver or a forecast of additions can be passed in once tools feed each other (0.10.0).
 
-## 0.7.1: review fixes (built, not yet released)
+## 0.7.1: review fixes (released)
 
 - [x] Seven faults in `waiting_list` and one in the synthetic list, found by independent review of 0.7.0, each with a regression test
 - [x] Bands of weeks waited made by joining neighbours that agree, so weeks in which nobody is treated are kept apart
