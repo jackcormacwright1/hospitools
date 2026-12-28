@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.1 (unreleased)
+## 0.8.1
 
 Nine faults in `sessions` found by review of 0.8.0. The first changes its
 main answer.

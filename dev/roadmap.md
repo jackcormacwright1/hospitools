@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.8.0 is on PyPI; 0.8.1 is built and waiting to be released.
+Status at the time of writing: 0.8.1 is on PyPI.
 
 Two rules shape everything below.
 
@@ -293,7 +293,7 @@ The six questions an analyst is asked in a row: how many will be waiting; how ma
 
 Decided: `Scenario` stays one flat class with its settings documented by simulator. Sessions added two. If clinics need more than two or three, constructors per simulator are reconsidered then.
 
-## 0.8.1: review fixes (built, not yet released)
+## 0.8.1: review fixes (released)
 
 - [x] The booking rule carries forward the case that does not fit: nothing is dropped, and the cases booked are in the proportions of the work. A permanent property, tested
 - [x] "Booked as now" from sessions of the length planned for; identical pools told apart; no figure for a rule that misses its risk or cannot book all the work; the guide and replay with any number of cases; booked times compared case by case
