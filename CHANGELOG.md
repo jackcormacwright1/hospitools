@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.3 (unreleased)
+## 0.7.3
 
 Six faults in 0.7.2 found by review, all in what was reported or checked.
 No forecast changes.

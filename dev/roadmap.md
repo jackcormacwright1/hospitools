@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.7.2 is on PyPI; 0.7.3 is built and waiting to be released.
+Status at the time of writing: 0.7.3 is on PyPI.
 
 Two rules shape everything below.
 
@@ -272,7 +272,7 @@ Decided: a booked treatment uses one of its week's treatments by default. The ac
 
 Still deferred: a changing mix of additions by age and priority; removals aimed at an age or a group; groups that share capacity; cancelled and moved bookings; counts with groups, or with a snapshot in bands; successive snapshots, from which the order of treatment could be learned without pathways.
 
-## 0.7.3: review fixes (built, not yet released)
+## 0.7.3: review fixes (released)
 
 - [x] Six faults in what 0.7.2 reported or checked, each with a test: held arrivals missing from reported additions; bookings hiding the total activity needed; the profile's denominator; booked before available; an impossible snapshot; a snapshot part-way through a week
 
