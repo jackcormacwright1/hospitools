@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.8.1 is on PyPI.
+Status at the time of writing: 0.8.1 is on PyPI; 0.8.2 is built and waiting to be released.
 
 Two rules shape everything below.
 
@@ -183,8 +183,9 @@ the whole set of tools is there to be described.
 | 0.7.3 | Review fixes for bookings, availability and counts |
 | 0.8.0 | Sessions: theatre lists, booking rule and guide, sessions needed |
 | 0.8.1 | Review fixes for sessions |
-| 0.8.2 | Sessions: cancellations, the cost of a miss, several lengths, staff |
-| 0.8.3 | Clinics: templates, staff, overdue follow-ups |
+| 0.8.2 | Sessions: bookings that do not go ahead, extra bookings, costs; review fixes |
+| 0.8.3 | Sessions: several lengths, staff |
+| 0.8.4 | Clinics: templates, staff, overdue follow-ups |
 | 0.9.0 | A write-up from any result, and a local app for people who do not use Python |
 | 0.10.0 | Tools that feed each other |
 | 0.11.0 | Presets, documentation and the interface review: the release candidate |
@@ -300,21 +301,29 @@ Decided: `Scenario` stays one flat class with its settings documented by simulat
 
 Carried forward from this round: the activity needed may be a different mix of procedures from the table's (take the mix from the waiting list: 0.10.0).
 
-## 0.8.2: sessions, second part
+## 0.8.2: sessions, second part (built, not yet released)
 
-- [ ] Cancellations on the day and patients who do not arrive, and what to overbook by
-- [ ] The cost of each kind of miss (an overrun minute against an unused one), to choose the risk and not only accept one
-- [ ] Sessions of several lengths planned together
+- [x] One row per booking with its outcome; absence learned by procedure, or given as an assumption; deferred cases kept apart from chance
+- [x] Extra bookings, a stopping rule, and every way of booking compared on the same work: booked, completed, absent, deferred, overrun, minutes over and unused
+- [x] Costs where supplied, and never by default
+- [x] Nine faults found by review of 0.8.1, the first being that the seed could change what was booked
+
+From the reviewer's plan and not done: replacement patients and the time a cancellation loses; whole sessions lost; a whole-number rota with the chance it completes the work; a test on sessions held back by date; a required mix of completions given by the user; the cost of a deferred case.
+
+## 0.8.3: sessions, third part
+
+- [ ] Sessions of several lengths planned together, from a workload by procedure
 - [ ] Surgeon and anaesthetist sessions from theatre sessions, and back
+- [ ] The items above not done in 0.8.2, as the review of it suggests
 
-## 0.8.3: clinics
+## 0.8.4: clinics
 
 - [ ] Templates from pathways: firsts and follow-ups a week by stream, for baseline demand and for catching up, with the follow-ups that catching up will generate later
 - [ ] Did-not-attends and overbooking; slots held for urgent work sized to a busy week
 - [ ] To staff and from staff: sessions a week and whole-time equivalents by group, from inputs with no defaults
 - [ ] Overdue follow-ups under each template; the share of templated sessions that really run; what pooling lists would do
 
-The order of 0.8.2 and 0.8.3 is not settled.
+The order of 0.8.3 and 0.8.4 is not settled.
 
 Not in any of these: which patients to book (it needs the waiting list and the sessions together: 0.10.0), the order of cases, emergencies interrupting a list, recovery and ward beds, the national capped measure of utilisation.
 

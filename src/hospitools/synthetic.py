@@ -819,7 +819,7 @@ class Theatres:
         return f"<synthetic theatres: {self.cases['session_id'].nunique():,} sessions, {len(self.cases):,} cases>"
 
 
-def make_theatres(seed: int = 0, weeks: int = 52, start: str = "2025-04-07", scale: float = 1.0) -> Theatres:
+def make_theatres(seed: int = 0, weeks: int = 52, start: str = "2025-04-07", scale: float = 1.0, absent: float = 0.0) -> Theatres:
     """Generate theatre lists with known durations, turnaround and late starts.
 
     Each session is four hours, morning or afternoon, and belongs to one
@@ -842,6 +842,12 @@ def make_theatres(seed: int = 0, weeks: int = 52, start: str = "2025-04-07", sca
         The Monday of the first week, or the Monday before the date given.
     scale
         Multiplies the number of sessions a week. 0.25 is quick, for tests.
+    absent
+        The chance that a booked case does not go ahead. Above 0, the table
+        is one row per booking, with an ``outcome`` column saying
+        ``"completed"`` or ``"did not attend"``; a patient who does not come
+        takes no time and the next case moves up. At 0 the table is as it
+        always was, with no such column.
 
     Examples
     --------
@@ -856,6 +862,10 @@ def make_theatres(seed: int = 0, weeks: int = 52, start: str = "2025-04-07", sca
         raise ValueError("scale must be a positive number")
     truth = {key: ({k: (dict(v) if isinstance(v, dict) else v) for k, v in value.items()} if isinstance(value, dict) else value) for key, value in _DEFAULT_THEATRE_TRUTH.items()}
     truth["sessions_per_week"] *= scale
+    if isinstance(absent, bool) or not isinstance(absent, (int, float)) or not 0 <= absent < 1:
+        raise ValueError("absent must be a chance from 0 to under 1")
+    truth["chance_a_booking_does_not_go_ahead"] = float(absent)
+    coming = np.random.default_rng([seed, 32])  # its own stream, so that the lists are the same whoever comes
     monday = pd.Timestamp(start).normalize()
     monday -= pd.Timedelta(days=monday.day_of_week)
     planning, running = (np.random.default_rng([seed, 30 + k]) for k in range(2))
@@ -884,14 +894,20 @@ def make_theatres(seed: int = 0, weeks: int = 52, start: str = "2025-04-07", sca
             on_time = running.random() < truth["share_starting_on_time"]
             clock = opens + pd.Timedelta(minutes=float(running.uniform(0, 4) if on_time else 4 + running.exponential(truth["minutes_late_when_late"] - 4)))
             for name, slot in booked:
+                if absent and coming.random() < absent:
+                    rows.append((f"S{number:05d}", opens, closes, pd.NaT, pd.NaT, name, surgeon, slot, "did not attend"))
+                    continue
                 about = truth["procedures"][name]
                 sigma = np.sqrt(np.log(1 + about["spread"] ** 2))
                 minutes = float(running.lognormal(np.log(about["minutes"] * truth["surgeons"][surgeon]) - sigma**2 / 2, sigma))
                 ends = clock + pd.Timedelta(minutes=minutes)
-                rows.append((f"S{number:05d}", opens, closes, clock, ends, name, surgeon, slot))
+                rows.append((f"S{number:05d}", opens, closes, clock, ends, name, surgeon, slot, "completed"))
                 clock = ends + pd.Timedelta(minutes=float(running.gamma(4.0, truth["turnaround_minutes"] / 4.0)))
-    cases = pd.DataFrame(rows, columns=["session_id", "session_start", "session_end", "case_start", "case_end", "procedure", "surgeon", "planned_minutes"])
+    cases = pd.DataFrame(rows, columns=["session_id", "session_start", "session_end", "case_start", "case_end", "procedure", "surgeon", "planned_minutes", "outcome"])
+    cases["order"] = np.arange(len(cases))  # bookings keep their place on the list, whether or not they have a time
     for column in ("case_start", "case_end"):
         cases[column] = cases[column].dt.round("s")
-    cases = cases.sort_values(["session_start", "session_id", "case_start"], kind="stable", ignore_index=True)
+    cases = cases.sort_values(["session_start", "session_id", "order"], kind="stable", ignore_index=True).drop(columns="order")
+    if not absent:
+        cases = cases.drop(columns="outcome")
     return Theatres(cases=cases, truth=truth)

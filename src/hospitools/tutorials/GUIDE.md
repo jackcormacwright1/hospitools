@@ -585,12 +585,26 @@ was planned to start and end, the same on every case of a session.
 of its own, and the rest share one set. `surgeon` and `planned` (the minutes
 each case was booked for) are optional.
 
+With `outcome`, the table is one row per case that was booked, whether or
+not it went ahead. `completed` names the values that mean the case was done.
+`absent` names those that mean it did not go ahead for a reason that has
+nothing to do with how full the list was: the patient did not come, or the
+case was cancelled. `deferred` names those that mean it was put off because
+the list ran out of time. Only cases that were done need a start and an end.
+
 **Other inputs.** `risk` is the chance of a session overrunning that you
 accept, 0.2 for one list in five. `session_length` is the minutes to plan
 for, the commonest in the table unless given. `needed` is treatments a week
 to deliver, for instance the figure `waiting_list` gives for a target.
 `scenarios` change the time between cases (`Scenario(turnaround=0.8)`) and
-how late lists start (`Scenario(late_start=0.5)`).
+how late lists start (`Scenario(late_start=0.5)`). `absent_rate` is the
+share of bookings that do not go ahead, as an assumption, where the table
+cannot show it. `extra` is how many cases to try booking beyond the rule
+where some do not go ahead, one unless told otherwise. `late_finish=False`
+applies a stopping rule. `gap_minutes` is the time between cases where the
+table has no session with two. `overrun_cost`, `unused_cost` and
+`session_cost` price each way of booking; nothing is priced unless you give
+them.
 
 **Gives.** One row per session as it ran: cases, minutes operating, how late
 it started, how far past the planned end it finished. In the headline: how
@@ -618,13 +632,37 @@ sessions of the length planned for, and is not given if the table has none.
 No sessions needed are given for a rule that misses the risk asked for, or
 when a procedure is longer than the session.
 
+**When bookings do not go ahead.** How often is learned by procedure. A
+patient who does not come takes no time, the cases after move up, and the
+booking comes round again, so the cases completed stay in the proportions
+of the work. Booking one more than the rule allows completes more and
+overruns when everyone comes: both are in `details["booking rule"]`, with
+cases booked, completed, absent and deferred for each way of booking, and
+the one recommended is the one that completes most within the risk
+accepted. A case put off because the list ran out of time is a result of
+the booking, not chance, so it is never a reason to book more. With a
+stopping rule, a case is not started if it could not be expected to end by
+the planned end: overruns fall, and the cases not done are counted as
+deferred.
+
+**Costs.** Give what a minute over costs, what a minute unused at the end
+costs, and what a session costs. Each way of booking is then priced, per
+session, per completed treatment and per week, and the cheapest per
+completed treatment within the risk is recommended. Without `session_cost`
+the figure is a score for comparing and is called one.
+
 **Needs** ten sessions at the very least; fifty before how often lists
 overran is known at all well.
 
 **Will not work when**
-- cases are cancelled on the day or patients do not arrive. Every booked
-  case is taken to happen, so cases per session are a little optimistic.
-  Planned for 0.8.2;
+- your table holds only the cases that were done. It cannot show how often
+  a booking does not go ahead: give `outcome` with a row for every booking,
+  or `absent_rate` as an assumption, or every booked case is taken to happen;
+- whole sessions are lost, a cancelled case is replaced by another patient,
+  or the time lost to a cancellation is known. A missed slot is taken to be
+  used at once by the next case; gaps are as the table shows them;
+- patients who do not come are more likely not to come again. Each booking
+  is independent;
 - you want to know which patients to book. It says which mixes of procedures
   fit, not who;
 - the order of cases matters, as when a long case must go first. Only the
