@@ -19,7 +19,7 @@ what it checked.
 | Did the change work, or would the number have moved anyway? | `impact` |
 | Will we hit the target by the date, and what would it take? | `trajectory` |
 | Is this table fit to use? | `data_quality` |
-| Where will the waiting list be, and what activity reaches a target? | `waiting_list` |
+| Where will the waiting list be, and what activity reaches a target? | `waiting_list`, `waiting_list_counts` |
 
 ## What you need to bring
 

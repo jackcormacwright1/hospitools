@@ -20,6 +20,7 @@ _TOOLS = [
     ("trajectory", "Will we hit the target by the date, and what would it take?"),
     ("data_quality", "Is this table fit to use? Every fault the tools look for, in one report."),
     ("waiting_list", "Where will the waiting list be, who will have waited too long, and what activity reaches a target?"),
+    ("waiting_list_counts", "The same, from weekly counts and a snapshot of the list."),
 ]
 
 

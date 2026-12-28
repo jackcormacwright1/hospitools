@@ -443,7 +443,12 @@ already waited for a first appointment. Time waited is counted from
 `clock_start`; joining is counted from `start`. `outcome` says how each
 pathway ended and `treated` names the values that mean treated; every other
 ending is a removal without treatment. `priority` and `group` are optional.
-`period_end` is the date of the extract.
+`period_end` is the date of the extract. `booked` is the date a pathway is
+booked to be treated, if it has one: someone waiting with a date still to
+come is treated in the week it falls in and is in nobody else's draw.
+`available_from` is the date before which a pathway cannot be treated: until
+the week it falls in, the pathway waits, and can leave untreated, but is not
+in the draw.
 
 **Other inputs.** `thresholds` are the lengths of wait to count, in weeks;
 there is no built-in standard. `weeks` is how far ahead and `history` how
@@ -481,12 +486,20 @@ treated keep a chance of nothing. So a change in who is picked never changes how
 treated, and with the same additions the size of the list is the same in
 every order.
 
+**Booked patients use the week's treatments.** A week treats as many as the
+history shows, and those with a date are some of them: three booked in a
+week that treats ten leaves seven for the draw. `booked_in_activity=False`
+treats the booked on top instead. If more are booked in a week than the
+history has ever treated in one, all are still treated and a check fails.
+Dates in the history are not used, and new bookings are not forecast: the
+weekly draw stands for them.
+
 **Needs** at least eight weeks of history and someone still waiting; a
 quarter or more is better, and a check says when there is less.
 
 **Will not work when**
-- you only have weekly totals. It needs one row per pathway. Counts are
-  planned for 0.7.2;
+- you only have weekly totals. It needs one row per pathway: use
+  `waiting_list_counts`;
 - the table holds only those waiting now. Without the pathways that left
   there are no rates to learn;
 - it does not say how pathways ended. Exits are then counted and carried
@@ -496,11 +509,59 @@ quarter or more is better, and a check says when there is less.
   weeks you believe will continue;
 - activity changed part-way through the history. A check fails; shorten
   `history` to the weeks since;
-- patients are booked ahead or unavailable for a time. Everyone waiting is
-  taken to be available. Planned for 0.7.2;
+- bookings are cancelled or moved. Someone with a date is treated on it;
 - groups share theatres or staff. Each group keeps its own treatments;
 - patients are treated after a set time and not from a set number of places.
   The number treated in a week comes from the history, so a busy week of
   joining leaves some waiting longer than anyone has;
 - you want the standard applied. A clock that pauses, stops or restarts must
   already be worked out in `clock_start` and `end`.
+
+## waiting_list_counts
+
+**Question.** Where will the waiting list be, and what activity reaches a
+target, when all you have is weekly counts and the list as it stands?
+
+**Table.** One row per week of the history, at least eight, none missing:
+`when` is the first day of the week, `additions` how many joined, `treatments`
+how many were treated, and `removals`, if you have it, how many left
+untreated. `snapshot` is a second table, the list at the end of the last
+week: one row for each length of wait, with `weeks_waited` in whole weeks and
+`waiting` the number who have waited that long. `period_end` is the date of
+the snapshot, taken as seven days after the last `when` unless given.
+
+**Other inputs.** `thresholds`, `weeks`, `target` with `over` or `within`,
+`by`, `confidence`, `level`, `runs` and `seed` are as in `waiting_list`.
+`scenarios` change treatments, additions and removals, or check the list
+once; they cannot change the order, and there are no groups.
+
+**Gives.** What `waiting_list` gives, without the details that need pathways
+(the order of treatment, removals by length of wait). The size of the list
+in past weeks is worked back from the snapshot; its long waits then are not
+known and are left empty.
+
+**How it works.** The same engine as `waiting_list`. Counts say how many
+were treated and cannot say who, so treatment is longest first. Everyone
+joins with no time on the clock. Leaving untreated is the same chance each
+week for everyone waiting.
+
+**Read the long waits as a floor.** Any other order of treatment leaves more
+people waiting a long time than longest first does. The size of the list
+does not depend on the order and is not affected.
+
+**Needs** eight weeks of counts, a quarter or more being better, and a
+snapshot of the same list at the end of the last of them. If working back
+from the snapshot would empty the list below nothing, it is refused.
+
+**Will not work when**
+- you have one row per pathway. Use `waiting_list`: it learns the order
+  really used, and how removals depend on the wait;
+- urgent patients are a large part of the list. They are treated ahead of
+  long waiters, so the floor is well below what will happen;
+- people join part-way through a wait, as from another list or after a first
+  appointment. They are taken to start from nothing, which understates long
+  waits again;
+- the snapshot is in bands ("40 to 52 weeks"). It needs whole weeks;
+- you want specialties forecast together. Run it once for each;
+- the year has a season, or activity changed during the counts: as for
+  `waiting_list`.

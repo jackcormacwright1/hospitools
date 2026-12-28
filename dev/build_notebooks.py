@@ -871,6 +871,62 @@ print("as now:       ", plan.headline["treatments per week needed"])
 print("longest first:", longest.headline["treatments per week needed"])
 """)
 md("""
+## Booked dates, and patients who cannot come yet
+
+Two more columns, if your extract has them. Here some of those waiting are
+given a date in the next six weeks, and some are marked as not available for
+a while.
+
+- `booked`: someone with a date still to come is treated in the week it
+  falls in. They use one of that week's treatments, so the week treats as
+  many as it usually does, and they are in nobody else's draw.
+- `available_from`: until the week this date falls in, the pathway waits and
+  is counted, but cannot be treated.
+""")
+code("""
+import numpy as np
+
+rng = np.random.default_rng(0)
+dated = made.pathways.copy()
+still = dated["ended"].isna()
+dated["tci_date"] = (made.end + pd.to_timedelta(rng.integers(1, 42, len(dated)), unit="D")).where(still & (rng.random(len(dated)) < 0.15))
+dated["earliest_date"] = (dated["joined"] + pd.to_timedelta(rng.integers(7, 56, len(dated)), unit="D")).where(rng.random(len(dated)) < 0.2)
+
+with_dates = ht.waiting_list(dated, **columns, booked="tci_date", available_from="earliest_date", weeks=26)
+print("with a date booked:", with_dates.headline["waiting now with a date booked"])
+print("not yet available: ", with_dates.headline["waiting now and not yet available"])
+with_dates.details["bookings"]
+""")
+md("""
+## If you only have counts
+
+No row per pathway: only how many joined and were treated each week, and the
+list as it stands by weeks waited. `waiting_list_counts` runs the same
+forecast from that.
+
+Counts cannot say who was treated, so it takes treatment to be longest
+first. That leaves the fewest long waits any order could, so read its long
+waits as a floor. The size of the list does not depend on the order.
+""")
+code("""
+p = made.pathways
+weeks_back = pd.date_range(end=made.end - pd.Timedelta(weeks=1), periods=26, freq="7D")
+def in_week(column, which=True):
+    return [int((p[column].between(day, day + pd.Timedelta(weeks=1), inclusive="left") & which).sum()) for day in weeks_back]
+
+weekly = pd.DataFrame({"week": weeks_back, "joined": in_week("joined"),
+                       "treated": in_week("ended", p["outcome"].eq("treated")), "removed": in_week("ended", p["outcome"].eq("removed"))})
+waiting_now = p[p["ended"].isna()]
+snapshot = ((made.end - waiting_now["clock_start"]).dt.days // 7).value_counts().rename_axis("weeks_waited").reset_index(name="waiting")
+
+from_counts = ht.waiting_list_counts(weekly, when="week", additions="joined", treatments="treated", removals="removed",
+                                     snapshot=snapshot, weeks_waited="weeks_waited", waiting="waiting", period_end=made.end)
+last = [key for key in result.headline if key.startswith("waiting on")][0]
+over = [key for key in result.headline if key.startswith("waited 52 weeks or more on")][0]
+pd.DataFrame({"from pathways": [result.headline[last], result.headline[over]],
+              "from counts": [from_counts.headline[last], from_counts.headline[over]]}, index=["waiting in a year", "of them, 52 weeks or more"])
+""")
+md("""
 ## What it assumed
 
 Read these before quoting a figure. The one that matters most: the forecast
