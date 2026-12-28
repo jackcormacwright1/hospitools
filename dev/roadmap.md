@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.7.1 is on PyPI; 0.7.2 is built and waiting to be released.
+Status at the time of writing: 0.7.2 is on PyPI.
 
 Two rules shape everything below.
 
@@ -260,7 +260,7 @@ Raised by a second review and not done here, with where each goes:
 - A linter and a type checker in the tests on GitHub, and a `py.typed` marker: with the interface review in 0.11.0. The workflow file is edited on the GitHub website.
 - The larger modules (`beds`, `ed`, `forecast` at about 1,300 lines, `waiting_list` at 900) stay as they are; `waiting_list` is split when booked dates and counts go in, if it passes about 1,200.
 
-## 0.7.2: waiting lists, second part (built, not yet released)
+## 0.7.2: waiting lists, second part (released)
 
 - [x] `booked`: treated in the week of the date, out of the draw, and using one of that week's treatments unless told otherwise
 - [x] `available_from`: not in the draw before the week of the date; pick rates learned only from those who could have been picked

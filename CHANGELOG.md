@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.2 (unreleased)
+## 0.7.2
 
 Booked and unavailable patients, waiting lists from counts, and five faults
 found by review of 0.7.1.
