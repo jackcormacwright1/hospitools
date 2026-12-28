@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.7.3 (unreleased)
+
+Six faults in 0.7.2 found by review, all in what was reported or checked.
+No forecast changes.
+
+### Fixed
+
+- **People who joined not yet available were left out of every reported
+  addition.** With ten joining a week, each unavailable for three weeks,
+  the headline said 0 added a week and 0 treatments to hold the list level,
+  the weekly flows did not reconcile, and the group summary was wrong, with
+  every check passing. The forecast itself had them; the headline, the
+  flows, the group summary and the steadiness check now do too.
+- **With bookings, the treatments needed could read as none.** Ten booked
+  for next week and a target the bookings alone meet gave "0 treatments per
+  week needed", which is the unbooked part. There are now three figures:
+  `treatments per week needed` (the total), `already booked per week`
+  (bookings before the target date, averaged over the weeks to it) and
+  `unbooked treatments per week needed`. `details["activity needed"]` has
+  the same three at every level tried. Without bookings nothing changes.
+- **The chance of treatment in `details["treatment order"]` was out of
+  everyone on the list**, where the engine learns it from those who could
+  have been treated. A service that treats everyone the week they become
+  available showed 16.7%, not 100%. The table now uses the engine's
+  denominator, in a column named `on the list and available in a week`
+  when `available_from` is given.
+- **A booking before the date someone is available from passed every
+  check.** The booking is still kept, and a new check fails:
+  `nobody is booked before the date they are available from`. Such a person
+  is counted in both `waiting now with a date booked` and
+  `waiting now and not yet available`.
+- **`waiting_list_counts` accepted a snapshot that could not be.** Fifty
+  waiting, all for less than a week, with ten joining a week: the total
+  balances and forty of them cannot have joined. A new check,
+  `recent waits fit within recent additions`, compares at every length of
+  wait the number who have waited less than that with the number who joined
+  in that time.
+- **A snapshot taken part-way through the last week silently moved every
+  week of the history.** A new check,
+  `the snapshot is at the end of a complete final week`, fails and says how
+  the counts were read.
+
+### Changed
+
+- `waiting now and not yet available` counts everyone whose date falls in a
+  later week, including those who are booked.
+
 ## 0.7.2
 
 Booked and unavailable patients, waiting lists from counts, and five faults
