@@ -846,7 +846,8 @@ def make_theatres(seed: int = 0, weeks: int = 52, start: str = "2025-04-07", sca
         The chance that a booked case does not go ahead. Above 0, the table
         is one row per booking, with an ``outcome`` column saying
         ``"completed"`` or ``"did not attend"``; a patient who does not come
-        takes no time and the next case moves up. At 0 the table is as it
+        takes no time and the next case moves up. A ``booking_id`` column
+        tells apart bookings that are otherwise alike. At 0 the table is as it
         always was, with no such column.
 
     Examples
@@ -910,4 +911,6 @@ def make_theatres(seed: int = 0, weeks: int = 52, start: str = "2025-04-07", sca
     cases = cases.sort_values(["session_start", "session_id", "order"], kind="stable", ignore_index=True).drop(columns="order")
     if not absent:
         cases = cases.drop(columns="outcome")
+    else:  # two patients who both miss the same procedure on the same list are two bookings, and the table has to say so
+        cases.insert(0, "booking_id", [f"B{number:06d}" for number in range(1, len(cases) + 1)])
     return Theatres(cases=cases, truth=truth)

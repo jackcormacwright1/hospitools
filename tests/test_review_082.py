@@ -164,7 +164,8 @@ def test_a_stopping_rule_that_never_bites_changes_nothing():
     stop = S._rule(history, 240, 2000, 0, absent={"a": 0.1, "b": 0.1}, late_finish=False)
     free = S._rule(history, 240, 2000, 0, absent={"a": 0.1, "b": 0.1})
     assert (stop["deferred per session"] == 0).all()
-    pd.testing.assert_frame_equal(stop, free)
+    assert stop["work followed to its end"].all()
+    pd.testing.assert_frame_equal(stop.drop(columns="work followed to its end"), free)
 
 
 def test_a_case_that_can_start_only_on_some_days_costs_sessions_not_work():

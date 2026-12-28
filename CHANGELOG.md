@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.8.4 (unreleased)
+
+Four faults in `sessions` found by review of 0.8.3.
+
+### Fixed
+
+- **Unchanged booking under a stopping rule drifted.** With
+  `late_finish=False`, a case the changed day turned away was booked into
+  the next list, so later lists were no longer the baseline's. The
+  baseline's own day now decides which cases are booked again, and the
+  changed day is only scored on those lists. In the reviewer's example the
+  exact answer is 12.5%; 0.8.3 gave 17.8% and this gives 12.2%. A scenario
+  that changes nothing now gives exactly the baseline's chance.
+- **A line of work cut short could pass for the whole of it.** Cases put
+  off are followed for six bookings per case in the line (three in 0.8.3).
+  Where a line still has cases waiting, or more put off than it can hold,
+  that way of booking is marked in `details["booking rule"]`, is never
+  recommended and has no sessions needed or weekly cost. If no sound way
+  is left, nothing is given and the check "every line of work was followed
+  to its end" fails. In the reviewer's stress test, where long cases can
+  start one day in a thousand, 0.8.3 said 16,052 sessions a week with a
+  clean result; the right answer is 30,030 and nothing is now given.
+- **A procedure longer than the session was refused in the headline and
+  priced in the tables.** The booking rule table still gave sessions and a
+  weekly cost, the headline still gave a buffer and a cost per treatment,
+  and scenarios still gave cases per session. One decision on whether the
+  work can be done now governs all of them.
+- **A way of booking that completes nothing is never recommended.**
+
+### Changed
+
+- `synthetic.make_theatres(absent=...)` adds a `booking_id` column. Two
+  patients who miss the same procedure on the same list are two bookings,
+  and without it they looked like copied rows. The table with no absences
+  is unchanged.
+- With a stopping rule, the assumptions no longer say that the order of
+  cases does not matter or that the day never changes what is booked:
+  under that rule both do.
+
 ## 0.8.3
 
 Five faults in `sessions` found by review of 0.8.2. Two of them changed

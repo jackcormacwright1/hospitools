@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.8.3 is on PyPI.
+Status at the time of writing: 0.8.3 is on PyPI; 0.8.4 is built and waiting to be released.
 
 Two rules shape everything below.
 
@@ -185,9 +185,10 @@ the whole set of tools is there to be described.
 | 0.8.1 | Review fixes for sessions |
 | 0.8.2 | Sessions: bookings that do not go ahead, extra bookings, costs; review fixes |
 | 0.8.3 | Review fixes for sessions: cases put off are booked again |
-| 0.8.4 | Sessions: a whole-number rota, several lengths, staff |
-| 0.8.5 | Pathways: demand and capacity by stage, to sessions and staff |
-| 0.8.6 | Clinics: templates, staff, overdue follow-ups |
+| 0.8.4 | Review fixes for sessions: one decision on what can be done, used everywhere |
+| 0.8.5 | Sessions: a whole-number rota, several lengths, staff |
+| 0.8.6 | Pathways: demand and capacity by stage, to sessions and staff |
+| 0.8.7 | Clinics: templates, staff, overdue follow-ups |
 | 0.9.0 | A write-up from any result, and a local app for people who do not use Python |
 | 0.10.0 | Tools that feed each other |
 | 0.11.0 | Presets, documentation and the interface review: the release candidate |
@@ -318,7 +319,14 @@ From the reviewer's plan and not done: replacement patients and the time a cance
 - [x] Work that cannot be done is refused, with a check: a procedure the stopping rule never lets start, and a procedure never completed
 - [x] Unchanged booking under a scenario keeps the lists; absence relearned in every reading; one chart line for each number of extra bookings
 
-## 0.8.4: sessions, third part
+## 0.8.4: review fixes (built, not yet released)
+
+- [x] Unchanged booking under a stopping rule: the baseline's day decides which cases are booked again, so the lists compared stay the same lists
+- [x] A line of work not followed to its end is marked, left out of the recommendation and given no sessions or cost, with a check
+- [x] A procedure longer than the session withholds everything, in the headline and in every table alike
+- [x] Synthetic bookings carry an identifier, so two missed bookings alike in all else are not taken for copies
+
+## 0.8.5: sessions, third part
 
 - [ ] A whole-number rota: the chance that 16, 17 or 18 sessions a week complete the work, and what each costs
 - [ ] Sessions of several lengths planned together, from a workload by procedure; a required mix of completions given by the user
@@ -328,7 +336,7 @@ From the reviewer's plan and not done: replacement patients and the time a cance
 - [ ] Surgeon and anaesthetist sessions from theatre sessions, and back
 - [ ] From the reviewer's 0.8.2 plan, still not done: replacement patients and the time a cancellation loses; whole sessions lost; a test on sessions held back by date; the cost of a deferred case
 
-## 0.8.5: pathways (demand and capacity)
+## 0.8.6: pathways (demand and capacity)
 
 - [ ] `ht.pathway`: a pathway given as a table of stages (what share of patients go on to each, how many contacts each has, how long each takes, who delivers it, how long after the stage before), and the demand entering it. Gives activity by stage, minutes, sessions and whole-time equivalents by staff group, a week and a year
 - [ ] Shares, contacts per patient and lags learned from a table of activity where there is one, with ranges, and given by hand where there is not; routes that overlap; bookings that do not go ahead booked again
@@ -337,7 +345,7 @@ From the reviewer's plan and not done: replacement patients and the time a cance
 - [ ] Checks: shares that pass 100% where routes cannot overlap, more leaving a stage than entered it, a stage with no time or no one to deliver it
 - [ ] Theatre cases from a pathway handed to `sessions`, and its sessions to the staff conversion
 
-## 0.8.6: clinics
+## 0.8.7: clinics
 
 - [ ] Templates from pathways: firsts and follow-ups a week by stream, for baseline demand and for catching up, with the follow-ups that catching up will generate later
 - [ ] Did-not-attends and overbooking; slots held for urgent work sized to a busy week
