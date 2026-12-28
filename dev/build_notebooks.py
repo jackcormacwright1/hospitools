@@ -1070,11 +1070,83 @@ changed = ht.sessions(theatres.cases, **columns, needed=plan.headline["unbooked 
 changed.details["scenarios"].set_index("scenario").T.round(2)
 """)
 md("""
+## When some patients do not come
+
+The table so far held only the cases that were done, so it could not show
+how often a booking does not go ahead. With one row per booking and a column
+saying what became of it, that is learned and booked for.
+
+A small example first, where the answer can be worked out by hand: four-hour
+lists, hour-long cases, and one booking in ten not going ahead.
+""")
+code("""
+minute = pd.Timedelta(minutes=1)
+rows, booking = [], 0
+for day in range(200):
+    opens = pd.Timestamp("2026-01-05 08:00") + pd.Timedelta(days=day)
+    clock = opens
+    for _ in range(4):
+        booking += 1
+        if booking % 10 == 0:
+            rows.append((day, opens, opens + 240 * minute, pd.NaT, pd.NaT, "did not attend"))
+        else:
+            rows.append((day, opens, opens + 240 * minute, clock, clock + 60 * minute, "completed"))
+            clock += 60 * minute
+by_hand = pd.DataFrame(rows, columns=["list", "opens", "closes", "started", "ended", "outcome"])
+
+example = ht.sessions(by_hand, session="list", start="started", end="ended", session_start="opens", session_end="closes",
+                      outcome="outcome", completed="completed", absent="did not attend", risk=0.2, runs=20000)
+rule = example.details["booking rule"]
+rule[rule["minutes left free"] == 0].set_index("extra cases booked")[
+    ["cases per session", "completed per session", "chance of overrun", "mean minutes over per session", "minutes unused at the end"]].round(3)
+""")
+md("""
+Four booked: 3.6 completed, never over, 24 minutes unused. Five booked: 4.5
+completed, but the list overruns whenever all five come, which is 0.9 to the
+fifth, 59% of the time. At one list in five that rules the fifth case out.
+
+Overrun alone hides part of the trade. If the list must stop on time, five
+bookings complete 3.9 and put 0.6 of a patient off each session.
+""")
+code("""
+stopping = ht.sessions(by_hand, session="list", start="started", end="ended", session_start="opens", session_end="closes",
+                       outcome="outcome", completed="completed", absent="did not attend", late_finish=False, runs=20000)
+rule = stopping.details["booking rule"]
+rule[rule["minutes left free"] == 0].set_index("extra cases booked")[
+    ["cases per session", "completed per session", "deferred per session", "chance of overrun"]].round(3)
+""")
+md("""
+Now the theatre lists again, with one booking in eight not going ahead, and
+the same work to deliver. Fewer cases are completed in each session, so more
+sessions are needed than the first answer said.
+""")
+code("""
+with_absence = ht.synthetic.make_theatres(seed=1, weeks=40, absent=0.125)
+again = ht.sessions(with_absence.cases, **columns, outcome="outcome", completed="completed", absent="did not attend",
+                    needed=plan.headline["unbooked treatments per week needed"], risk=0.2)
+pd.DataFrame({"every booking goes ahead": [theatre.headline["cases per session booked that way"], theatre.headline["sessions per week needed, booked to the rule"]],
+              "one in eight does not": [again.headline["completed per session booked that way"], again.headline["sessions per week needed, booked to the rule"]]},
+             index=["completed per session", "sessions a week needed"]).round(2)
+""")
+md("""
+## What it costs
+
+Give what a minute over costs, what a minute unused costs and what a session
+costs, and each way of booking is priced. Nothing is assumed: these figures
+are made up.
+""")
+code("""
+priced = ht.sessions(with_absence.cases, **columns, outcome="outcome", completed="completed", absent="did not attend",
+                     needed=plan.headline["unbooked treatments per week needed"], risk=0.2,
+                     overrun_cost=30, unused_cost=10, session_cost=4000)
+priced.details["booking rule"].sort_values("cost per completed treatment").head(6).round(2)
+""")
+md("""
 ## What it assumed
 
-The one to keep in mind: every booked case is taken to happen. Cancellations
-on the day are not in this version, so the cases per session are a little
-optimistic and the sessions needed a little low.
+Two to keep in mind. A missed slot is taken to be used at once by the next
+case. And a case put off because the list ran out of time is a result of the
+booking, not chance: it is never a reason to book more.
 """)
 code("""
 for line in theatre.assumptions:

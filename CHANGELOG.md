@@ -1,5 +1,108 @@
 # Changelog
 
+## 0.8.2 (unreleased)
+
+Bookings that do not go ahead, extra bookings, a stopping rule and costs in
+`sessions`, and nine faults found by review of 0.8.1.
+
+### Added
+
+- **`outcome=` in `sessions`**: one row per case that was booked, with what
+  became of it. `completed=`, `absent=` and `deferred=` say which values
+  mean done, did not go ahead, and put off because the list ran out of
+  time. How often a booking does not go ahead is learned by procedure. A
+  patient who does not come takes no time and the cases after move up; the
+  booking comes round again, so the cases completed stay in the proportions
+  of the work. Sessions where nothing went ahead stay in every count.
+  `absent_rate=` gives the rate as an assumption where the table cannot
+  show it, and is labelled as one.
+- **A deferred case is never treated as chance.** It is a result of how the
+  list was booked. Counting it as an absence would make overbooking look
+  safer than it is, so it is reported and otherwise left out.
+- **Extra bookings.** Where some bookings do not go ahead, `extra=` cases
+  (one by default) are tried on top of what the rule allows. For every way
+  of booking, `details["booking rule"]` gives cases booked, completed,
+  absent and deferred per session, the chance of overrun, mean minutes over
+  across all sessions, and minutes unused at the end. The way recommended
+  is the one that completes most within the risk accepted.
+- **A stopping rule.** `late_finish=False`: a case is not started if, at
+  its average length, it would end after the planned end. Overruns fall and
+  the cases not done are counted as deferred, so the trade is visible.
+- **Costs, only where supplied.** `overrun_cost`, `unused_cost` and
+  `session_cost` price every way of booking per session, per completed
+  treatment and per week; the cheapest per completed treatment within the
+  risk is then recommended. Nothing is assumed about them. Without
+  `session_cost` the figure is called a loss score.
+- **`gap_minutes=`** for the time between cases where the table has no
+  session with two.
+- `details["mix by session length"]` where sessions were planned at more
+  than one length, and `details["outcomes"]` with `outcome`.
+- `ht.synthetic.make_theatres(absent=)`: the same bookings, with a known
+  share not going ahead.
+
+### Fixed
+
+- **The seed could change what was booked.** The rule planned on the
+  average gap and late start of that run's random draws, so four
+  fifty-minute cases that exactly fill four hours were booked as four on
+  some seeds and three on others: 15 sessions or 20. It now plans on the
+  averages in the history. The seed changes how the day runs and never what
+  is booked.
+- **"Booked as now" could price work those sessions never did.** With
+  four-hour sessions of short cases and eight-hour sessions of long ones,
+  four-hour sessions were said to need 10 where 24 is the least possible.
+  No figure is given when sessions of the length planned for never did a
+  procedure that is part of the work, a check fails, and the mix by session
+  length is shown.
+- **A table of single-case sessions was taken to have no turnaround.** A
+  measured gap of nothing is now told from no measurement: a check fails,
+  and `gap_minutes=` supplies one.
+- **The booking guide stopped at 25 mixes without saying so.** All are
+  returned.
+- **A buffer was recommended for a risk that could not be met.** It is
+  withheld along with the sessions needed.
+- **Readings of the history that gave no rule still counted in the
+  ranges.** Only those that give one count, the headline says how many of
+  the 40 did, and a range from fewer says so.
+- The scenario table's baseline has its sessions needed; a line of work
+  that exactly fills one session is no longer counted as none; and no work
+  needs no sessions whatever the lists are like.
+
+### Changed
+
+- Every figure from the booking rule moves slightly, because it now plans
+  on the history's averages. On the tutorial: 3.19 cases per session and
+  16.2 sessions needed, against 3.17 and 16.3.
+- With a risk that cannot be met, `cases per session booked that way` and
+  `chance of overrun booked that way` are no longer in the headline;
+  `least chance of overrun any way of booking gives` is.
+- `sessions` takes about two seconds on a year of lists where it took half
+  a second: each of the 40 readings now weighs every way of booking.
+
+### How it tested
+
+The worked example is arithmetic: four-hour lists, hour-long cases, nine
+in ten attending. Four booked complete 3.6 with no overruns and 24 minutes
+unused; five complete 4.5, overrun 59.049% of the time (0.9 to the fifth),
+by 35.43 minutes on average. With a stopping rule five complete 3.90951
+and defer 0.59049. All are reproduced within Monte Carlo error on three
+seeds. With everyone attending, the results are those without the outcome
+column, exactly.
+
+### Known limits
+
+- A missed slot is used at once by the next case, and gaps are as the table
+  shows them. Replacement patients, time lost to a cancellation, and whole
+  sessions lost are not modelled.
+- Each booking is independent: someone who did not come is no more likely
+  not to come again.
+- Sessions needed are an average, not a whole-number rota, and there is no
+  chance attached to a given number of sessions completing the work.
+- The replay is still on the lists the durations were learned from. A test
+  on sessions held back by date is not built.
+- The booking guide takes every booked case to go ahead.
+- Deferred cases are not priced.
+
 ## 0.8.1
 
 Nine faults in `sessions` found by review of 0.8.0. The first changes its

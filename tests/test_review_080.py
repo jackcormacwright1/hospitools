@@ -189,7 +189,7 @@ def test_a_withheld_figure_says_why_and_scenarios_withhold_theirs():
     assert "sessions per week needed" not in too_long.details["scenarios"].columns
     assert {"every procedure fits in a session"} <= {c.name for c in too_long.checks if not c.passed}
     risky = plan(lists([[("A", 30)]] * 30 + [[("A", 250)]] * 20), needed=20, risk=0.2)
-    assert "no amount of time left free brings the chance of overrun to 20%" in risky.headline[TO_RULE]
+    assert "no way of booking tried brings the chance of overrun to 20%" in risky.headline[TO_RULE]
     assert isinstance(risky.headline[AS_NOW], float)  # what the lists did is still reported
 
 

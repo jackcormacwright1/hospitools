@@ -249,8 +249,10 @@ def test_a_risk_that_cannot_be_reached_and_a_session_nothing_fits_are_said():
     result = ht.sessions(clockwork(sessions=60, cases=1, minutes=300), **NAMES, runs=200)  # every case is longer than the session
     failed = {c.name for c in result.checks if not c.passed}
     assert {"some mix of cases fits the session", "every procedure fits in a session", "the risk accepted can be reached"} <= failed
-    assert result.headline["cases per session booked that way"] == 1  # each is booked on its own, and overruns
-    assert result.headline["chance of overrun booked that way"] == 1
+    # each case is booked on its own and overruns, so there is no buffer to recommend and none is given
+    assert isinstance(result.headline["minutes to leave free for a 20% chance of overrun"], str)
+    assert result.headline["least chance of overrun any way of booking gives"] == 1 and "cases per session booked that way" not in result.headline
+    assert result.details["booking rule"]["cases per session"].eq(1).all()
     asked = ht.sessions(clockwork(sessions=60, cases=1, minutes=300), **NAMES, runs=200, needed=10)
     assert isinstance(asked.headline["sessions per week needed, booked to the rule"], str)
     assert asked.headline["sessions per week needed, booked as now"] == 10
