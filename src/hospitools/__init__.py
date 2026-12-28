@@ -17,9 +17,9 @@ from hospitools.scenarios import Scenario
 from hospitools.results import Check, Result
 from hospitools.spc import spc
 from hospitools.trajectory import trajectory
-from hospitools.waiting_list import waiting_list
+from hospitools.waiting_list import waiting_list, waiting_list_counts
 
-__version__ = "0.7.1"
+__version__ = "0.7.2.dev0"
 
 __all__ = [
     "Check",
@@ -47,5 +47,6 @@ __all__ = [
     "synthetic",
     "trajectory",
     "waiting_list",
+    "waiting_list_counts",
     "__version__",
 ]

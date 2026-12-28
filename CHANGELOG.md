@@ -1,5 +1,90 @@
 # Changelog
 
+## 0.7.2 (unreleased)
+
+Booked and unavailable patients, waiting lists from counts, and five faults
+found by review of 0.7.1.
+
+### Added
+
+- **`booked=` in `waiting_list`**: the date a pathway is booked to be
+  treated. Someone waiting with a date still to come is treated in the week
+  it falls in, is in nobody else's draw, is not removed, and is not moved by
+  any scenario. **A booked treatment uses one of its week's treatments**:
+  the week treats as many as the history shows, the booked among them. That
+  is the default because the history's activity already includes everyone
+  who was booked; `booked_in_activity=False` treats them on top. Where a
+  week has more booked than the history ever treated in a week, all are
+  still treated and a check fails. A date that has passed for someone still
+  waiting fails another, and they are treated as having none.
+  `details["bookings"]` lists the bookings by week.
+- **`available_from=` in `waiting_list`**: the date before which a pathway
+  cannot be treated. Until the week it falls in, the pathway waits, is
+  counted in every threshold, and can leave untreated, but is not in the
+  draw. The chance of treatment at each length of wait is learned only from
+  those who could have been treated, and new arrivals are held back for as
+  long as those of the week drawn were. A check fails if the history shows
+  people treated before their date.
+- **`ht.waiting_list_counts`**: the same forecast, scenarios and search
+  from weekly counts (additions, treatments, optionally removals) and one
+  snapshot of the list by weeks waited. Counts cannot show who was treated,
+  so treatment is longest first, and the forecast of long waits is the
+  fewest that activity could leave: a floor. The size of the list does not
+  depend on the order. Past list sizes are worked back from the snapshot,
+  and counts that do not fit it are refused.
+
+### Fixed
+
+- **A share target met exactly was reported as missed.** With 93 of 100
+  inside 18 weeks and a target of 93%, the chance of meeting it was 0% and
+  more activity was recommended: `1 - 7 / 100` falls a hair short of
+  `0.93`. The share is now counted in whole people.
+- **The activity found was rounded to one decimal**, so three levels tried
+  (9.75, 9.81, 9.84) all showed as 9.8, and the headline's 9.8 was not the
+  9.84 its chance belonged to. Every digit is kept in the headline and in
+  `details["activity needed"]`; printing rounds for the eye.
+- **Asking for a longer forecast changed the earlier weeks.** The same
+  list, seed, target and date gave a 9% chance with `weeks=13` and 15% with
+  `weeks=26`. Random numbers are now drawn a week at a time, and a draw no
+  longer depends on how many empty weeks of waiting lie beyond the longest
+  waiter. A longer forecast begins exactly as the shorter one did.
+- **Renaming a group could still change the numbers** where two groups had
+  the same number waiting and the same weeks on the list but different
+  histories. A group's random numbers are now chosen by everything counted
+  about it. The same is now true of priorities: renaming them changes
+  nothing.
+- **An exit after `period_end` with no outcome was refused**, though the
+  extract cannot know of it. The extract is cut first, and outcomes are
+  checked only for exits before it.
+
+### Changed
+
+- **Every `waiting_list` forecast moves a little**, within its own range:
+  the random numbers are drawn in a different order to make the two fixes
+  above possible.
+- `treatments per week needed`, `more than now` and `fewer than now` in the
+  headline are no longer rounded to one decimal.
+
+### How it tested
+
+The new columns and the counts tool are tested on lists built so that the
+answer is arithmetic, and on the three properties everything else is held
+to: every week reconciles, nothing goes negative, the same data gives the
+same answer in any order under any names. Counts and pathways from the same
+synthetic list agree on its size now, in every past week, and within 3% six
+months out.
+
+### Known limits
+
+- Bookings are not cancelled or moved, and new bookings are not forecast.
+- There is no synthetic list with bookings or unavailable patients made by
+  separate code: these two are tested by arithmetic, not by recovery of a
+  known truth.
+- `waiting_list_counts` has no groups, needs the snapshot in whole weeks,
+  and takes everyone to join with no time on the clock.
+- Holding people back needs memory in proportion to how far ahead anyone
+  is held: a list with many groups, a year's delays and many runs is slow.
+
 ## 0.7.1
 
 Faults found by two reviews of 0.7.0: one that ran `waiting_list` against cases

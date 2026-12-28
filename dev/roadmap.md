@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.7.1 is on PyPI.
+Status at the time of writing: 0.7.1 is on PyPI; 0.7.2 is built and waiting to be released.
 
 Two rules shape everything below.
 
@@ -179,7 +179,7 @@ the whole set of tools is there to be described.
 | 0.6.0 | `impact`, `trajectory`, `data_quality`; noise and mess in the synthetic hospital |
 | 0.7.0 | Waiting lists: pathways, the three orders, removals, thresholds, forecast, activity search |
 | 0.7.1 | Review fixes for waiting lists |
-| 0.7.2 | Waiting lists: booked and unavailable patients, input from counts |
+| 0.7.2 | Waiting lists: booked and unavailable patients, input from counts; review fixes |
 | 0.8.0 | Sessions: theatre lists first, clinics as a second mode |
 | 0.9.0 | A write-up from any result, and a local app for people who do not use Python |
 | 0.10.0 | Tools that feed each other |
@@ -260,14 +260,16 @@ Raised by a second review and not done here, with where each goes:
 - A linter and a type checker in the tests on GitHub, and a `py.typed` marker: with the interface review in 0.11.0. The workflow file is edited on the GitHub website.
 - The larger modules (`beds`, `ed`, `forecast` at about 1,300 lines, `waiting_list` at 900) stay as they are; `waiting_list` is split when booked dates and counts go in, if it passes about 1,200.
 
-## 0.7.2: waiting lists, second part
+## 0.7.2: waiting lists, second part (built, not yet released)
 
+- [x] `booked`: treated in the week of the date, out of the draw, and using one of that week's treatments unless told otherwise
+- [x] `available_from`: not in the draw before the week of the date; pick rates learned only from those who could have been picked
+- [x] `waiting_list_counts`: weekly counts with a snapshot of the list by weeks waited, longest first, long waits read as a floor
+- [x] Five faults found by review of 0.7.1, each with a test: a share met exactly; the activity found rounded; a longer forecast changing earlier weeks; groups with the same size renamed; exits after the extract with no outcome
 
-- [ ] `booked`: a date already given. Booked patients are treated on their date and are out of the draw
-- [ ] `available_from`: not in the draw before this date
-- [ ] Input from weekly counts with a snapshot of the list by weeks waited, for those without pathways
+Decided: a booked treatment uses one of its week's treatments by default. The activity learned from the history already includes everyone who was booked, so adding the booked on top would count them twice.
 
-Deferred beyond 0.7.2: a third input (weekly flows with a present breakdown by weeks waited and nothing else); a changing mix of additions by age and priority; removals aimed at an age or a group; groups that share capacity.
+Still deferred: a changing mix of additions by age and priority; removals aimed at an age or a group; groups that share capacity; cancelled and moved bookings; counts with groups, or with a snapshot in bands; successive snapshots, from which the order of treatment could be learned without pathways.
 
 ## 0.8.0: sessions
 

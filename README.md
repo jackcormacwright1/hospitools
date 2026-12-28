@@ -3,11 +3,11 @@
 Analysis and simulation tools for hospital operations, in Python.
 
 Give it your own table, say which columns to use, and get an answer with its
-assumptions and checks attached. Twelve tools so far: bed occupancy,
+assumptions and checks attached. Thirteen tools so far: bed occupancy,
 forecasting, a bed simulator, group comparison, control charts, time-to-event
 summaries, queueing formulas, an emergency department simulator, the effect of
 a change, the chance of meeting a target, a report on whether a table is fit
-to use, and waiting lists.
+to use, and waiting lists from pathways or from counts.
 
 **Status: alpha (0.7).** The tools work and are tested against a synthetic
 hospital whose true numbers are known. The interface may still change.
@@ -68,6 +68,7 @@ same way.
 | `ht.trajectory` | Will we hit the target by the date, and what would it take? |
 | `ht.data_quality` | Is this table fit to use? |
 | `ht.waiting_list` | Where will the waiting list be, who will have waited too long, and what activity reaches a target? |
+| `ht.waiting_list_counts` | The same, from weekly counts and a snapshot of the list |
 
 ### Occupancy against the beds there are
 
@@ -439,6 +440,28 @@ result = ht.waiting_list(made.pathways, start="joined", clock_start="clock_start
 result.details["scenarios"]
 ```
 
+Two more columns, if the extract has them. `booked="tci_date"`: someone
+waiting with a date still to come is treated in the week it falls in, uses
+one of that week's treatments, and is in nobody else's draw
+(`booked_in_activity=False` treats them on top of the week's activity
+instead). `available_from="earliest_date"`: until the week that date falls
+in, the pathway waits and is counted but cannot be treated.
+
+With no row per pathway, weekly counts and the list as it stands will do:
+
+```python
+weekly = pd.DataFrame({"week": pd.date_range("2026-01-05", periods=26, freq="7D"), "joined": 40, "treated": 38})
+now = pd.DataFrame({"weeks": range(30), "people": [40] * 10 + [20] * 20})   # how many have waited each number of weeks
+result = ht.waiting_list_counts(weekly, when="week", additions="joined", treatments="treated",
+                                snapshot=now, weeks_waited="weeks", waiting="people",
+                                over=26, target=0, by="2026-12-31")
+```
+
+Counts cannot show who was treated, so treatment is taken to be longest
+first, and the forecast of long waits is the fewest that activity could
+leave: a floor, not an expectation. The size of the list does not depend on
+the order.
+
 Thresholds are whatever you ask for (`thresholds=[18, 52]` by default): no
 national standard is built in, and a clock that pauses or restarts has to be
 worked out in your dates first. The forecast carries on the level of the weeks
@@ -534,8 +557,7 @@ the right answer known.
 
 ## Planned
 
-Booked and unavailable patients and weekly counts for waiting lists next,
-then theatre sessions and clinics, then a written report
+Theatre sessions and clinics next, then a written report
 from any result and a local app for people who do not use Python. The plans are in
 [dev/](dev/README.md), and changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
