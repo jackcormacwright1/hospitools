@@ -140,8 +140,21 @@ def _guide(history: _History, kinds: list, length: float, risk: float, runs: int
     return table, stopped
 
 
+_QUEUE = 64  # cases put off that one line of work can hold waiting to be booked again
+
+
+def _never_started(history: _History, length: float, scenario: Scenario = BASELINE) -> list:
+    """Procedures that the stopping rule would never let start: too long, at their average, for the earliest a session begins."""
+    if not len(history.lates):
+        return []
+    earlier = np.prod([part.late_start for part in scenario.parts]) if scenario.parts else 1.0
+    soonest = float(np.where(history.lates > 0, history.lates * earlier, history.lates).min())
+    return sorted((name for name, pool in history.pools.items() if soonest + pool.mean() > length), key=str)
+
+
 def _rule(history: _History, length: float, runs: int, seed: int, scenario: Scenario = BASELINE, booked: bool = False,
-          absent: dict | None = None, extras: tuple = (0,), late_finish: bool = True, most: int = _MAX_IN_A_SESSION):
+          absent: dict | None = None, extras: tuple = (0,), late_finish: bool = True, most: int = _MAX_IN_A_SESSION,
+          planned_on: Scenario | None = None):
     """Sessions booked one after another from the work as it comes, for every buffer: what each way of booking gives.
 
     The work is a long line of cases in the proportions the history shows. Each is booked at its procedure's expected
@@ -149,13 +162,19 @@ def _rule(history: _History, length: float, runs: int, seed: int, scenario: Scen
     one: it is never dropped, so every case in the line is booked. A case too long for any session is booked on its own.
 
     What the booking office expects (the average gap, the average late start) comes from the history itself and not
-    from the draws, so the seed cannot change what is booked: it only changes how the day then runs.
+    from the draws, so the seed cannot change what is booked: it only changes how the day then runs. ``planned_on`` is
+    the scenario the booking office plans on, where that is not the one the day runs under: with the baseline there,
+    the lists are booked as they would have been and only the day changes.
 
     ``absent`` is the chance that a booked case of each procedure does not go ahead. An absent patient takes no time,
     the cases after move up, and the booking comes round again, so each procedure is booked that much more often and
     the cases completed stay in the proportions of the work. ``extras`` are numbers of cases to book beyond what the
-    rule allows. With ``late_finish`` off, a case whose turn comes when it could not be expected to end by the planned
-    end is not started, and is counted as deferred.
+    rule allows.
+
+    With ``late_finish`` off, a case whose turn comes when it could not be expected to end by the planned end is not
+    started. That same case is then the first to be booked into the next session, ahead of the work still in the line,
+    and again until it is done: so the stopping rule changes how many sessions the work takes and never which work is
+    done. A procedure that could never start (see ``_never_started``) holds its line up for good.
 
     With ``booked``, also gives how many cases of each procedure were completed with no buffer and nothing extra.
     """
@@ -170,7 +189,7 @@ def _rule(history: _History, length: float, runs: int, seed: int, scenario: Scen
     attends = np.random.default_rng([seed, 6, *_mark(whole)]).random((chains, line)) >= miss[which]
     actual = np.take_along_axis(np.stack([durations[name] for name in names], axis=2), which[:, :, None], axis=2)[:, :, 0]
     expected = np.array([history.pools[name].mean() for name in names])[which]
-    typical_gap, typical_late = history.typical(scenario)
+    typical_gap, typical_late = history.typical(scenario if planned_on is None else planned_on)
     buffers = np.arange(0, length / 2 + _STEP, _STEP)
     room = np.tile(length - buffers, len(extras))[:, None]  # (ways of booking, 1): where the booking has to end
     allowed = np.repeat(np.asarray(extras), len(buffers))[:, None]  # and how many cases may be booked beyond it
@@ -178,34 +197,77 @@ def _rule(history: _History, length: float, runs: int, seed: int, scenario: Scen
     planned, ends, operating = (np.zeros(shape) for _ in range(3))
     holding, beyond, done, missed, put_off, session = (np.zeros(shape, dtype=int) for _ in range(6))
     totals = {name: np.zeros(shape) for name in ("sessions", "overran", "booked", "completed", "absent", "deferred", "operating", "unused", "over")}
-    finished = np.zeros(shape, dtype=int)  # how far along the line the last finished session reached
-    each = np.arange(chains)[None, :]
-    for place in range(line):
-        longer = planned + typical_gap + expected[:, place]
-        fits = (holding > 0) & (longer <= room)
-        squeezed = (holding > 0) & ~fits & (beyond < allowed)  # booked although the rule says the session is full
-        closing = (holding > 0) & ~fits & ~squeezed  # the session is full: count it, and this case opens the next
+    each = np.broadcast_to(np.arange(chains)[None, :], shape)
+    # where each line of work has got to, and the cases put off that wait to be booked again: those put off in the
+    # session now open (held) are not offered until it has closed
+    at, bookings, again = (np.zeros(shape, dtype=int) for _ in range(3))
+    queue = np.zeros((*shape, _QUEUE), dtype=int)
+    head, waiting, held = (np.zeros(shape, dtype=int) for _ in range(3))
+    if not late_finish:
+        comes_back = np.random.default_rng([seed, 7, *_mark(whole)]).random((chains, line))  # whether a case put off comes the next time
+    if booked:
+        by_kind, in_open = np.zeros((chains, len(names)), dtype=int), np.zeros((chains, len(names)), dtype=int)
+    way, chain = np.indices(shape)
+
+    def next_up():
+        """The case each line would book next: one put off before, if any waits, and otherwise the next in the line."""
+        back = waiting > 0
+        return back, np.where(back, queue[way, chain, head % _QUEUE], np.minimum(at, line - 1))
+
+    def of(values):
+        """What the case being booked has, in each line: with nothing ever put off, every line is at the same place."""
+        return values[:, step][None, :] if late_finish else values[each, case]
+
+    always, never = np.ones(shape, dtype=bool), np.zeros(shape, dtype=bool)
+    for step in range(line if late_finish else 3 * line):
+        if late_finish:
+            active, back, case = always, never, None
+        else:
+            active = (at < line) | (waiting > 0)
+            if not active.any():
+                break
+            back, case = next_up()
+        fits = active & (holding > 0) & (planned + typical_gap + of(expected) <= room)
+        squeezed = active & (holding > 0) & ~fits & (beyond < allowed)  # booked although the rule says the session is full
+        closing = active & (holding > 0) & ~fits & ~squeezed  # the session is full: count it, and this case opens the next
         ran = done > 0
         over = np.where(ran, np.maximum(ends - length, 0), 0.0)
         for name, amount in (("sessions", 1), ("overran", over > 0), ("booked", holding), ("completed", done), ("absent", missed), ("deferred", put_off),
                              ("operating", operating), ("unused", np.where(ran, np.maximum(length - ends, 0), length)), ("over", over)):
             totals[name] += np.where(closing, amount, 0)
-        finished = np.where(closing, place, finished)
+        if booked:
+            by_kind += np.where(closing[0][:, None], in_open, 0)
+            in_open = np.where(closing[0][:, None], 0, in_open)
         session += closing
+        if not late_finish:  # the session has closed: the cases it put off come first into the next
+            waiting, held = np.where(closing, waiting + held, waiting), np.where(closing, 0, held)
+            back, case = next_up()
         # the booking
-        planned = np.where(closing | (holding == 0), typical_late + expected[:, place], longer)  # the first case of a session allows for a late start
+        first = closing | (holding == 0)
+        planned = np.where(active, np.where(first, typical_late, planned + typical_gap) + of(expected), planned)  # the first case of a session allows for a late start
         beyond = np.where(closing, 0, beyond + squeezed)
-        holding = np.where(closing, 1, holding + 1)
+        holding = np.where(closing, 1, holding + active)
         ends, operating = np.where(closing, 0.0, ends), np.where(closing, 0.0, operating)
         done, missed, put_off = (np.where(closing, 0, count) for count in (done, missed, put_off))
         # the day
-        here = attends[:, place][None, :]
-        starts = np.where(done > 0, ends + gaps[:, place], lates[each, session])
-        stopped = here & (starts + expected[:, place] > length) if not late_finish else np.zeros(shape, dtype=bool)
-        goes = here & ~stopped
-        ends = np.where(goes, starts + actual[:, place], ends)
-        operating = np.where(goes, operating + actual[:, place], operating)
-        done, missed, put_off = done + goes, missed + ~here, put_off + stopped
+        here = np.where(back, comes_back[each, again % line] >= miss[which[each, case]], attends[each, case]) if not late_finish else of(attends)
+        starts = np.where(done > 0, ends + (of(gaps) if late_finish else gaps[each, bookings % line]), lates[each, session % line])
+        stopped = active & here & (starts + of(expected) > length) if not late_finish else never
+        goes = active & here & ~stopped
+        ends = np.where(goes, starts + of(actual), ends)
+        operating = np.where(goes, operating + of(actual), operating)
+        done, missed, put_off = done + goes, missed + (active & ~here), put_off + stopped
+        if booked:
+            np.add.at(in_open, (chain[0][goes[0]], np.broadcast_to(of(which), shape)[0][goes[0]]), 1)
+        if late_finish:
+            continue
+        # on to the next: a case put off, or one that came back and then did not attend, waits for the session after
+        head, waiting, again = head + (back & active), waiting - (back & active), again + (back & active)
+        at, bookings = at + (~back & active), bookings + active
+        returns = (stopped | (active & back & ~here)) & (waiting + held < _QUEUE)
+        if returns.any():
+            queue[way[returns], chain[returns], ((head + waiting + held) % _QUEUE)[returns]] = case[returns]
+            held = held + returns
     count = np.maximum(totals["sessions"].sum(axis=1), 1)
     per = {name: totals[name].sum(axis=1) / count for name in totals}
     curve = pd.DataFrame({
@@ -216,8 +278,7 @@ def _rule(history: _History, length: float, runs: int, seed: int, scenario: Scen
     })
     if not booked:
         return curve
-    counted = (np.arange(line)[None, :] < finished[0][:, None]) & attends  # with no buffer: completed, in a session that finished
-    return curve, {name: int((which[counted] == k).sum()) for k, name in enumerate(names)}
+    return curve, {name: int(by_kind[:, k].sum()) for k, name in enumerate(names)}  # with no buffer: completed, in a session that finished
 
 
 def _choose(curve: pd.DataFrame, risk: float, by: str = "completed per session"):
@@ -236,7 +297,12 @@ def _choose(curve: pd.DataFrame, risk: float, by: str = "completed per session")
 def _plot(result: Result) -> Chart:
     curve = result.details["booking rule"]
     chart = Chart(title="Chance of overrun by minutes left free in a session", ylabel="chance of overrun", xlabel="minutes left free")
-    chart.layers = [Layer("line", "chance of overrun", curve["minutes left free"], curve["chance of overrun"], colour=0)]
+    if "extra cases booked" in curve and curve["extra cases booked"].nunique() > 1:  # each number of extra bookings is its own way of booking
+        for position, (extra, part) in enumerate(curve.groupby("extra cases booked", sort=True)):
+            label = "no extra bookings" if not extra else f"{extra} extra booking" + ("" if extra == 1 else "s")
+            chart.layers.append(Layer("line", label, part["minutes left free"], part["chance of overrun"], colour=position))
+    else:
+        chart.layers = [Layer("line", "chance of overrun", curve["minutes left free"], curve["chance of overrun"], colour=0)]
     return chart
 
 
@@ -493,9 +559,18 @@ def sessions(
 
     # ---- what each kind of case takes ----------------------------------------------------------------
     sizes = data["procedure"].value_counts()
-    few = sorted(set(booked_rows["procedure"]) - set(sizes[sizes >= _MIN_CASES].index))
     one_pool = len(sizes[sizes >= _MIN_CASES]) == 0  # nothing has enough cases of its own: one pool for everything
-    kind_of_procedure = {name: ("all" if one_pool else _OTHER if name in few else name) for name in set(booked_rows["procedure"])}
+    # A procedure that was booked and never done has no durations to learn. A rare one joins the other rare procedures,
+    # as it would with a few cases; one booked often, or with no such pool to join, is kept apart and named.
+    booked_sizes = booked_rows["procedure"].value_counts()
+    shared = one_pool or bool(((sizes > 0) & (sizes < _MIN_CASES)).any())
+    unobserved = sorted((name for name in booked_sizes.index if name not in sizes.index and (booked_sizes[name] >= _MIN_CASES or not shared)), key=str)
+    few = sorted(set(booked_rows["procedure"]) - set(sizes[sizes >= _MIN_CASES].index) - set(unobserved))
+    kind_of_procedure = {name: ("all" if one_pool else _OTHER if name in few else name) for name in set(booked_rows["procedure"]) - set(unobserved)}
+    taken = set(kind_of_procedure.values())
+    for name in unobserved:
+        kind_of_procedure[name] = name if name not in taken else f"{name} (never done)"
+    unobserved_kinds = [kind_of_procedure[name] for name in unobserved]
     data["kind"] = data["procedure"].map(kind_of_procedure)
     booked_rows["kind"] = booked_rows["procedure"].map(kind_of_procedure)
     kinds_by_size = data["kind"].value_counts()
@@ -508,7 +583,8 @@ def sessions(
 
     # how often a booking does not go ahead, by procedure where there are enough bookings to say
     outcomes = booked_rows.groupby("kind")["fate"].value_counts().unstack(fill_value=0).reindex(columns=["completed", "absent", "deferred"], fill_value=0)
-    overall_miss = float(outcomes["absent"].sum() / max(outcomes.sum().sum(), 1))
+    learned = outcomes.reindex(list(pools)).fillna(0)  # a procedure never done says nothing of how often the others are missed
+    overall_miss = float(learned["absent"].sum() / max(learned.sum().sum(), 1))
     miss = {}
     for name in pools:
         row = outcomes.loc[name] if name in outcomes.index else pd.Series({"completed": 0, "absent": 0, "deferred": 0})
@@ -534,27 +610,40 @@ def sessions(
     # ---- question 5: how likely an overrun is, booked as now and booked to a rule ---------------------------
     too_long = sorted(str(name) for name, pool in pools.items() if pool.mean() > length)
 
-    def price(curve: pd.DataFrame) -> pd.DataFrame:
-        """Add what each way of booking costs, and the sessions it needs, where those were asked for."""
+    def price(curve: pd.DataFrame, undone: bool = False) -> pd.DataFrame:
+        """Add what each way of booking costs, and the sessions it needs, where those were asked for. Work that cannot all be done needs no number of sessions."""
         curve = curve.copy()
         if priced:
             unit = "cost" if session_cost is not None else "loss score"
             curve[f"{unit} per session"] = (session_cost or 0.0) + (overrun_cost or 0.0) * curve["mean minutes over per session"] + (unused_cost or 0.0) * curve["minutes unused at the end"]
             curve[f"{unit} per completed treatment"] = (curve[f"{unit} per session"] / curve["completed per session"]).where(curve["completed per session"] > 0)
         if needed is not None:
-            curve["sessions per week needed"] = (needed / curve["completed per session"]).where(curve["completed per session"] > 0) if needed else 0.0
+            curve["sessions per week needed"] = (needed / curve["completed per session"]).where((curve["completed per session"] > 0) & (not undone)) if needed else 0.0
             if priced:
                 curve[f"{unit} per week"] = curve["sessions per week needed"] * curve[f"{unit} per session"]
         return curve
 
+    def never_starts(past: _History, scenario: Scenario = BASELINE) -> list:
+        """Procedures the stopping rule would never let start, so that the work could not all be done."""
+        return [] if late_finish else [str(name) for name in _never_started(past, length, scenario)]
+
     judged_by = ("cost per completed treatment" if session_cost is not None else "loss score per completed treatment") if priced else "completed per session"
-    curve = price(_rule(history, length, runs, seed, absent=miss, extras=extras, late_finish=bool(late_finish), most=most))
-    chosen = _choose(curve, risk, judged_by)
-    reached = chosen is not None
-    usable = reached and not too_long  # a rule that misses the risk asked for, or cannot book some of the work, is not recommended
+    stuck = never_starts(history)
+    soonest = float(lates.min()) if len(lates) else 0.0
+    never = (f"with the stopping rule a case of {', '.join(stuck)} is never started, since sessions begin {soonest:g} minutes late at the least and "
+             + ("it takes" if len(stuck) == 1 else "they take") + f" too long to be expected to end within {length:g} minutes. That work is never completed, so no number of sessions delivers it")
+    undone = (  # why the work cannot all be done, whatever is booked: then nothing is recommended
+        "not given: no case of " + ", ".join(map(str, unobserved)) + " was completed, so nothing shows how long " + ("it takes" if len(unobserved) == 1 else "they take") if unobserved else
+        "not given: " + never if stuck else None
+    )
+    curve = price(_rule(history, length, runs, seed, absent=miss, extras=extras, late_finish=bool(late_finish), most=most), bool(undone))
+    within = _choose(curve, risk, judged_by)
+    reached = within is not None  # some way of booking keeps to the risk
+    chosen = None if undone else within
+    usable = chosen is not None and not too_long  # a rule that misses the risk asked for, or cannot book some of the work, is not recommended
     least = float(curve["chance of overrun"].min())
-    withheld = (f"not given: {', '.join(too_long)} " + ("takes" if len(too_long) == 1 else "take") + f" longer on average than a session of {length:g} minutes" if too_long else
-                f"not given: no way of booking tried brings the chance of overrun to {risk:.0%}")
+    withheld = undone or (f"not given: {', '.join(too_long)} " + ("takes" if len(too_long) == 1 else "take") + f" longer on average than a session of {length:g} minutes" if too_long else
+                          f"not given: no way of booking tried brings the chance of overrun to {risk:.0%}")
 
     # the lists as they were really booked, run on what their cases usually take
     replay_runs = min(runs, 400)
@@ -603,6 +692,12 @@ def sessions(
     of_case = position.loc[data["session"]].to_numpy()  # which session each case is in
     minutes, kind_of, gap_of = data["minutes"].to_numpy(), data["kind"].to_numpy(), data["gap"].clip(lower=0).to_numpy()
     late_of = lists["late"].to_numpy()
+    relearn = outcome is not None and absent_rate is None and absences  # how often bookings are missed is learned, so it is unsure too
+    if relearn:
+        known = booked_rows[booked_rows["kind"].isin(list(pools))]
+        booked_in = position.loc[known["session"]].to_numpy()
+        missed_row = known["fate"].eq("absent").to_numpy()
+        kind_at = pd.Index(list(pools)).get_indexer(known["kind"])
     for _ in range(40):  # the history read again from a resampling of its sessions, to see how far the answers move
         times = np.bincount(rereads.integers(0, count_sessions, size=count_sessions), minlength=count_sessions)  # how often each session is drawn
         again = np.repeat(np.arange(count_cases), times[of_case])
@@ -612,7 +707,18 @@ def sessions(
         reread_gaps, reread_lates = gap_of[again], np.repeat(late_of, times)
         reread_gaps, reread_lates = reread_gaps[~np.isnan(reread_gaps)], reread_lates[~np.isnan(reread_lates)]
         reread = _History(reread_pools, gaps if gap_minutes is not None or not len(reread_gaps) else reread_gaps, reread_lates if len(reread_lates) else lates, shares)
-        found = _choose(price(_rule(reread, length, 300, seed, absent=miss, extras=extras, late_finish=bool(late_finish), most=most)), risk, judged_by)
+        if unobserved or never_starts(reread):
+            continue
+        miss_again = miss
+        if relearn:  # from every booking on the sessions drawn, those where nothing went ahead included
+            weight = times[booked_in]
+            booked_again = np.bincount(kind_at, weights=weight, minlength=len(pools))
+            missed_again = np.bincount(kind_at[missed_row], weights=weight[missed_row], minlength=len(pools))
+            overall_again = float(missed_again.sum() / max(booked_again.sum(), 1))
+            miss_again = {name: float(missed_again[k] / booked_again[k]) if booked_again[k] >= 30 else overall_again for k, name in enumerate(pools)}
+            if any(rate >= 0.95 for rate in miss_again.values()):
+                continue
+        found = _choose(price(_rule(reread, length, 300, seed, absent=miss_again, extras=extras, late_finish=bool(late_finish), most=most)), risk, judged_by)
         if found is not None and not any(pool.mean() > length for pool in reread_pools.values()):  # only a reading that gives a rule counts towards the range
             to_rule.append(float(found["completed per session"]))
     now_low, now_high = np.quantile(as_now, [tail, 1 - tail]) if as_now else (np.nan, np.nan)
@@ -634,7 +740,7 @@ def sessions(
         "session length planned for (minutes)": length,
     }
     leave_free = f"minutes to leave free for a {risk:.0%} chance of overrun"
-    if reached:
+    if chosen is not None:
         headline[leave_free] = float(chosen["minutes left free"])
         if absences:
             headline["extra cases to book beyond the rule"] = int(chosen["extra cases booked"])
@@ -649,7 +755,8 @@ def sessions(
             headline[judged_by + " booked that way"] = float(chosen[judged_by])
     else:
         headline[leave_free] = withheld
-        headline["least chance of overrun any way of booking gives"] = round(least, 3)
+        if not reached:
+            headline["least chance of overrun any way of booking gives"] = round(least, 3)
     headline["refits meeting the risk and fitting all procedures out of 40"] = len(to_rule)
     if needed is not None:
         headline["treatments per week to deliver"] = needed
@@ -657,7 +764,9 @@ def sessions(
             headline["sessions per week needed, booked as now"] = 0.0
             headline["sessions per week needed, booked to the rule"] = 0.0
         else:
-            if now_rate is None:
+            if unobserved:
+                headline["sessions per week needed, booked as now"] = undone
+            elif now_rate is None:
                 headline["sessions per week needed, booked as now"] = f"not given: no session in the table was planned at {length:g} minutes"
             elif never_there:
                 headline["sessions per week needed, booked as now"] = (
@@ -702,9 +811,9 @@ def sessions(
             for (kind, who), pool in sorted(own.items(), key=lambda item: (str(item[0][0]), str(item[0][1])))
         ])
     if outcome or absent_rate is not None:
-        table_of_outcomes = outcomes.reindex(list(pools)).fillna(0).astype(int).rename(columns={"completed": "completed", "absent": "did not go ahead", "deferred": "deferred, out of time"})
+        table_of_outcomes = outcomes.reindex(list(pools) + unobserved_kinds).fillna(0).astype(int).rename(columns={"completed": "completed", "absent": "did not go ahead", "deferred": "deferred, out of time"})
         table_of_outcomes.insert(0, "booked", table_of_outcomes.sum(axis=1))
-        table_of_outcomes["share that does not go ahead, as used"] = [miss[name] for name in table_of_outcomes.index]
+        table_of_outcomes["share that does not go ahead, as used"] = [miss.get(name, np.nan) for name in table_of_outcomes.index]
         details["outcomes"] = table_of_outcomes.rename_axis("procedure").reset_index()
     shown = curve if absences or not late_finish else curve.drop(columns=["extra cases booked", "completed per session", "absent per session", "deferred per session"])
     details["booking rule"] = shown
@@ -717,24 +826,32 @@ def sessions(
         details["mix by session length"] = mix.rename_axis("minutes planned").reset_index()
 
     if scenarios:
-        def as_row(name, best, changed=None):
+        def as_row(name, best):
             if best is None:
                 return {"scenario": name, "minutes left free": np.nan, "cases per session": np.nan, "chance of overrun": np.nan}
             row = {"scenario": name, "minutes left free": float(best["minutes left free"]), "cases per session": float(best["cases per session"]),
                    **({"completed per session": float(best["completed per session"])} if absences or not late_finish else {}),
                    "chance of overrun": float(best["chance of overrun"]), "share of the session used": float(best["share of the session used"])}
-            if changed is not None and reached:
-                row["change in cases per session"] = float(best["cases per session"] - chosen["cases per session"])
-                same = changed[(changed["minutes left free"] == chosen["minutes left free"]) & (changed["extra cases booked"] == chosen["extra cases booked"])].iloc[0]
-                row["chance of overrun with the booking unchanged"] = float(same["chance of overrun"])
+            if absences:
+                row["extra cases booked"] = int(best["extra cases booked"])
             if needed is not None and not too_long and best["completed per session"] > 0:
                 row["sessions per week needed"] = float(needed / best["completed per session"]) if needed else 0.0
             return row
 
         rows = [as_row("baseline", chosen)]
         for scenario in scenarios:
-            changed = price(_rule(history, length, runs, seed, scenario, absent=miss, extras=extras, late_finish=bool(late_finish), most=most))
-            rows.append(as_row(scenario.name, _choose(changed, risk, judged_by), changed))
+            blocked = bool(unobserved or never_starts(history, scenario))
+            changed = price(_rule(history, length, runs, seed, scenario, absent=miss, extras=extras, late_finish=bool(late_finish), most=most), blocked)
+            best = None if blocked else _choose(changed, risk, judged_by)
+            row = as_row(scenario.name, best)
+            if chosen is not None:
+                if best is not None:
+                    row["change in cases per session"] = float(best["cases per session"] - chosen["cases per session"])
+                # the lists as the baseline books them, with only the day changed: the booking office plans on the history as it is
+                kept = _rule(history, length, runs, seed, scenario, absent=miss, extras=extras, late_finish=bool(late_finish), most=most, planned_on=BASELINE)
+                same = kept[(kept["minutes left free"] == chosen["minutes left free"]) & (kept["extra cases booked"] == chosen["extra cases booked"])].iloc[0]
+                row["chance of overrun with the booking unchanged"] = float(same["chance of overrun"])
+            rows.append(row)
         details["scenarios"] = pd.DataFrame(rows)
         details["scenario definitions"] = describe(scenarios)
 
@@ -789,8 +906,17 @@ def sessions(
     assumptions.append(
         "A list may run past its planned end to finish everyone who came." if late_finish else
         "A stopping rule applies (late_finish=False): a case is not started if, at its average length, it would end after the planned end. It is "
-        "counted as deferred and goes back to be booked again. Fewer overruns bought this way are paid for in cases not done."
+        "counted as deferred, and is the first case booked into the next session, ahead of the work still waiting, and again until it is done. "
+        "So the stopping rule changes how many sessions the work takes and never which work gets done: the cases completed stay in the "
+        "proportions of the work. Fewer overruns bought this way are paid for in sessions."
     )
+    if relearn:
+        assumptions.append("Each of the 40 readings learns again how often bookings do not go ahead, from the bookings on the sessions it drew, so the ranges hold that uncertainty too.")
+    if scenarios:
+        assumptions.append(
+            "For each scenario, the chance of overrun with the booking unchanged is for the lists exactly as the baseline books them, cases and "
+            "all, with only the day running differently. The other figures are for lists booked afresh by someone who knows of the change."
+        )
     if gap_minutes is not None:
         assumptions.append(f"The gap between cases is {gap_minutes:g} minutes, as given, and not what the table shows.")
     if priced:
@@ -844,7 +970,7 @@ def sessions(
         ),
         Check(
             "the risk accepted can be reached", reached,
-            (f"leaving {chosen['minutes left free']:g} minutes free" + (f" and booking {int(chosen['extra cases booked'])} extra" if absences else "") + f" gives a {chosen['chance of overrun']:.0%} chance of overrun") if reached else
+            (f"leaving {within['minutes left free']:g} minutes free" + (f" and booking {int(within['extra cases booked'])} extra" if absences else "") + f" gives a {within['chance of overrun']:.0%} chance of overrun") if reached else
             f"no way of booking tried, up to half the session left free, brings the chance of overrun below {least:.0%}: "
             "late starts or single long cases overrun a session on their own. No buffer and no sessions needed are given",
         ),
@@ -870,6 +996,15 @@ def sessions(
             "all do" if astray == 0 else f"{astray} sessions have a case more than twelve hours outside the planned session. Check that {session!r} names one list on one day",
         ),
     ]
+    if unobserved:
+        checks.append(Check(
+            "every booked procedure has a completed case", False,
+            ", ".join(f"{name} ({int(booked_sizes[name])} bookings)" for name in unobserved) + ": booked and never done, so nothing shows how long "
+            "a case takes. That work cannot be planned, and no rule or number of sessions is given. Leave those bookings out to plan the rest, or "
+            "give them the name of a procedure that was done if they are the same work",
+        ))
+    if stuck:
+        checks.append(Check("the stopping rule lets every procedure start", False, never + ". Allow lists to finish late, start them on time, or plan a longer session"))
     if never_there:
         checks.append(Check(
             "sessions of the length planned for did every kind of work", False,

@@ -642,8 +642,22 @@ the one recommended is the one that completes most within the risk
 accepted. A case put off because the list ran out of time is a result of
 the booking, not chance, so it is never a reason to book more. With a
 stopping rule, a case is not started if it could not be expected to end by
-the planned end: overruns fall, and the cases not done are counted as
-deferred.
+the planned end. It is counted as deferred and is the first case booked into
+the next session, and again until it is done. So the stopping rule changes
+how many sessions the work takes and never which work is done: overruns
+fall, and are paid for in sessions. A procedure that could never start,
+because it is too long for the earliest a session begins, means the work
+cannot all be done: nothing is recommended and a check says why. The same
+holds for a procedure that was booked and never completed, since nothing
+shows how long it takes; a rare one shares the durations of the other rare
+procedures instead.
+
+**Scenarios.** Each is booked afresh, as by someone who knows of the change.
+`chance of overrun with the booking unchanged` is for the lists exactly as
+the baseline books them, with only the day running differently: what the
+change does before anyone rebooks. The ranges come from forty readings of
+the history, each of which learns again how long cases take, the gaps, the
+late starts and, where it is learned, how often bookings do not go ahead.
 
 **Costs.** Give what a minute over costs, what a minute unused at the end
 costs, and what a session costs. Each way of booking is then priced, per

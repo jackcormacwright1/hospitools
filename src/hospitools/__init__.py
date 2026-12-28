@@ -20,7 +20,7 @@ from hospitools.spc import spc
 from hospitools.trajectory import trajectory
 from hospitools.waiting_list import waiting_list, waiting_list_counts
 
-__version__ = "0.8.2"
+__version__ = "0.8.3.dev0"
 
 __all__ = [
     "Check",
