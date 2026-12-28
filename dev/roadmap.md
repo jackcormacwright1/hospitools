@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.8.1 is on PyPI; 0.8.2 is built and waiting to be released.
+Status at the time of writing: 0.8.2 is on PyPI.
 
 Two rules shape everything below.
 
@@ -301,7 +301,7 @@ Decided: `Scenario` stays one flat class with its settings documented by simulat
 
 Carried forward from this round: the activity needed may be a different mix of procedures from the table's (take the mix from the waiting list: 0.10.0).
 
-## 0.8.2: sessions, second part (built, not yet released)
+## 0.8.2: sessions, second part (released)
 
 - [x] One row per booking with its outcome; absence learned by procedure, or given as an assumption; deferred cases kept apart from chance
 - [x] Extra bookings, a stopping rule, and every way of booking compared on the same work: booked, completed, absent, deferred, overrun, minutes over and unused

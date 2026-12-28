@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.2 (unreleased)
+## 0.8.2
 
 Bookings that do not go ahead, extra bookings, a stopping rule and costs in
 `sessions`, and nine faults found by review of 0.8.1.
