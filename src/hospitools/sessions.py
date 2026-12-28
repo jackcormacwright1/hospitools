@@ -50,27 +50,36 @@ class _History:
         self.gaps = np.sort(np.asarray(gaps, dtype=float)) if len(gaps) else np.zeros(1)
         self.lates = np.sort(np.asarray(lates, dtype=float))
         self.shares = shares  # the share of all cases that each procedure is
+        # A pool's random numbers are chosen by its data. Two procedures that happen to hold exactly the same times
+        # would then share them, and run slow together; they are told apart by a number given in name order.
+        marks = {name: tuple(_mark(pool)) for name, pool in self.pools.items()}
+        ordered = sorted(self.pools, key=str)
+        self.keys = {name: [*marks[name], sum(1 for other in ordered[: ordered.index(name)] if marks[other] == marks[name])] for name in self.pools}
 
-    def draw(self, runs: int, most: int, seed: int, scenario: Scenario = BASELINE):
-        """Durations for up to ``most`` cases of each procedure, gaps and a late start, for every run.
+    def order(self) -> list:
+        """The procedures in an order given by their data, so that what they are called decides nothing it need not."""
+        return sorted(self.pools, key=lambda name: (self.keys[name], str(name)))
+
+    def draw(self, runs: int, most: int, seed: int, scenario: Scenario = BASELINE, starts: int = 1):
+        """Durations for up to ``most`` cases of each procedure, as many gaps, and ``starts`` late starts, for every run.
 
         Each source of chance has its own stream, chosen by its data, so that the same list is run on the same
         numbers under every scenario and whatever the procedures are called.
         """
-        def from_pool(pool, stream, shape):
-            rng = np.random.default_rng([seed, stream, *_mark(pool)])
+        def from_pool(pool, key, shape):
+            rng = np.random.default_rng([seed, *key])
             if len(pool) <= _REREAD_UP_TO:  # each run reads the history from its own resampling of it
                 reading = np.take_along_axis(np.broadcast_to(pool, (runs, len(pool))), rng.integers(0, len(pool), size=(runs, len(pool))), axis=1)
                 return np.take_along_axis(reading, rng.integers(0, len(pool), size=shape), axis=1)
             return pool[rng.integers(0, len(pool), size=shape)]
 
-        durations = {name: from_pool(pool, 1, (runs, most)) for name, pool in self.pools.items()}
+        durations = {name: from_pool(pool, [1, *self.keys[name]], (runs, most)) for name, pool in self.pools.items()}
         turnaround = np.prod([part.turnaround for part in scenario.parts]) if scenario.parts else 1.0
         earlier = np.prod([part.late_start for part in scenario.parts]) if scenario.parts else 1.0
-        gaps = from_pool(self.gaps, 2, (runs, most)) * turnaround
-        late = from_pool(self.lates, 3, (runs, 1))[:, 0]
+        gaps = from_pool(self.gaps, [2, *_mark(self.gaps)], (runs, most)) * turnaround
+        late = from_pool(self.lates, [3, *_mark(self.lates)], (runs, starts))
         late = np.where(late > 0, late * earlier, late)  # an early start is left alone
-        return durations, gaps, late
+        return durations, gaps, (late[:, 0] if starts == 1 else late)
 
 
 def _finish(counts: dict, durations: dict, gaps: np.ndarray, late: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -84,14 +93,16 @@ def _finish(counts: dict, durations: dict, gaps: np.ndarray, late: np.ndarray) -
     return late + used + between, used
 
 
-def _guide(history: _History, kinds: list, length: float, risk: float, runs: int, seed: int) -> tuple[pd.DataFrame, bool]:
+def _guide(history: _History, kinds: list, length: float, risk: float, runs: int, seed: int, most: int) -> tuple[pd.DataFrame, bool]:
     """Every full mix of the commonest procedures that fits the session at the risk accepted: one more case of anything would not."""
-    durations, gaps, late = history.draw(runs, _MAX_IN_A_SESSION, seed)
+    durations, gaps, late = history.draw(runs, most, seed)
     sums = {name: np.c_[np.zeros(runs), np.cumsum(durations[name], axis=1)] for name in kinds}
     between = np.c_[np.zeros(runs), np.cumsum(gaps, axis=1)]
 
     def weigh(counts):
         cases = sum(counts)
+        if cases > most:  # further than was drawn: ``most`` is already more than can fit
+            return 1.0, None, None
         used = sum(sums[name][:, n] for name, n in zip(kinds, counts))
         finish = late + used + between[:, max(cases - 1, 0)]
         return float((finish > length).mean()), used, finish
@@ -100,7 +111,7 @@ def _guide(history: _History, kinds: list, length: float, risk: float, runs: int
     stack = [tuple(1 if k == j else 0 for k in range(len(kinds))) for j in range(len(kinds))]
     while stack:
         counts = stack.pop()
-        if counts in fits or sum(counts) > _MAX_IN_A_SESSION:
+        if counts in fits or sum(counts) > most:
             continue
         chance, used, finish = weigh(counts)
         fits[counts] = chance <= risk
@@ -123,35 +134,54 @@ def _guide(history: _History, kinds: list, length: float, risk: float, runs: int
     return table, stopped
 
 
-def _rule(history: _History, length: float, runs: int, seed: int, scenario: Scenario = BASELINE) -> pd.DataFrame:
-    """Lists booked at each procedure's expected time with a buffer left free, for every buffer: the risk and the cases that gives.
+def _rule(history: _History, length: float, runs: int, seed: int, scenario: Scenario = BASELINE, booked: bool = False):
+    """Sessions booked one after another from the work as it comes, for every buffer: the risk and the cases that gives.
 
-    The cases are drawn in the proportions the history shows, so this is the present mix of work booked a different way.
+    The work is a long line of cases in the proportions the history shows. Each is booked at its procedure's expected
+    time. When the next case would leave less than the buffer free, the session is closed and that case opens the next
+    one: it is never dropped, so every case in the line is done, in the proportions it came in. A case too long for
+    any session is booked on its own.
+
+    With ``booked``, also gives how many cases of each procedure were booked with no buffer.
     """
-    names = sorted(history.pools, key=lambda name: _mark(history.pools[name]))
-    durations, gaps, late = history.draw(runs, _MAX_IN_A_SESSION, seed, scenario)
+    names = history.order()
+    chains, line = max(runs // 10, 50), 240  # so many lines of work, each of so many cases
+    durations, gaps, lates = history.draw(chains, line, seed, scenario, starts=line)
     rng = np.random.default_rng([seed, 4, *_mark(np.concatenate([history.pools[name] for name in names]))])
-    which = rng.choice(len(names), size=(runs, _MAX_IN_A_SESSION), p=[history.shares[name] for name in names])
-    taken = np.stack([durations[name] for name in names], axis=2)  # (runs, place in the list, procedure)
-    actual = np.take_along_axis(taken, which[:, :, None], axis=2)[:, :, 0]
-    typical_gap, typical_late = float(gaps.mean()), float(late.mean())
+    which = rng.choice(len(names), size=(chains, line), p=[history.shares[name] for name in names])
+    actual = np.take_along_axis(np.stack([durations[name] for name in names], axis=2), which[:, :, None], axis=2)[:, :, 0]
     expected = np.array([history.pools[name].mean() for name in names])[which]
-    places = np.arange(_MAX_IN_A_SESSION)
-    planned_end = typical_late + np.cumsum(expected, axis=1) + typical_gap * places  # where the booking says each case will finish
-    real_end = late[:, None] + np.cumsum(actual, axis=1) + np.c_[np.zeros(runs), np.cumsum(gaps, axis=1)][:, :-1]
-    operating = np.cumsum(actual, axis=1)
-    rows = []
-    for buffer in np.arange(0, length / 2 + _STEP, _STEP):
-        booked = (planned_end <= length - buffer).sum(axis=1)  # how many cases the rule puts on each list
-        some = booked > 0
-        last = np.maximum(booked - 1, 0)
-        finish = np.where(some, real_end[np.arange(runs), last], 0.0)
-        used = np.where(some, operating[np.arange(runs), last], 0.0)
-        rows.append({
-            "minutes left free": float(buffer), "chance of overrun": float((finish > length).mean()), "cases per session": float(booked.mean()),
-            "share of the session used": float(used.mean() / length), "minutes unused at the end": float(np.maximum(length - finish, 0).mean()),
-        })
-    return pd.DataFrame(rows)
+    typical_gap, typical_late = float(gaps.mean()), float(lates.mean())
+    buffers = np.arange(0, length / 2 + _STEP, _STEP)
+    room = (length - buffers)[:, None]  # (buffers, 1): where the booking has to end
+    shape = (len(buffers), chains)
+    planned, ends, operating, holding = (np.zeros(shape) for _ in range(4))
+    session = np.zeros(shape, dtype=int)
+    closed, overran, cases, used, unused = (np.zeros(shape) for _ in range(5))
+    each = np.arange(chains)[None, :]
+    for place in range(line):
+        longer = planned + typical_gap + expected[:, place]
+        fits = (holding > 0) & (longer <= room)
+        closing = (holding > 0) & ~fits  # the session is full: count it, and this case opens the next
+        closed += closing
+        overran += closing & (ends > length)
+        cases += np.where(closing, holding, 0)
+        used += np.where(closing, operating, 0)
+        unused += np.where(closing, np.maximum(length - ends, 0), 0)
+        session += closing
+        planned = np.where(fits, longer, typical_late + expected[:, place])
+        ends = np.where(fits, ends + gaps[:, place] + actual[:, place], lates[each, session] + actual[:, place])
+        operating = np.where(fits, operating + actual[:, place], actual[:, place])
+        holding = np.where(fits, holding + 1, 1)
+    done = np.maximum(closed.sum(axis=1), 1)
+    curve = pd.DataFrame({
+        "minutes left free": buffers.astype(float), "chance of overrun": overran.sum(axis=1) / done, "cases per session": cases.sum(axis=1) / done,
+        "share of the session used": used.sum(axis=1) / done / length, "minutes unused at the end": unused.sum(axis=1) / done,
+    })
+    if not booked:
+        return curve
+    in_closed = np.arange(line)[None, :] < cases[0][:, None]  # with no buffer: the cases that went into a finished session
+    return curve, {name: int((which[in_closed] == k).sum()) for k, name in enumerate(names)}
 
 
 def _choose(curve: pd.DataFrame, risk: float) -> pd.Series:
@@ -282,7 +312,7 @@ def sessions(
         data["surgeon"] = label_groups(data["surgeon"])[0]
     if planned:
         booked_for = pd.to_numeric(data["planned"], errors="coerce")
-        if (booked_for.notna() != data["planned"].notna()).any() or (booked_for < 0).any():
+        if (booked_for.notna() != data["planned"].notna()).any() or (booked_for < 0).any() or np.isinf(booked_for).any():
             raise ColumnError(f"{planned!r} must hold minutes: numbers of 0 or more, or nothing")
         data["planned"] = booked_for
 
@@ -325,8 +355,10 @@ def sessions(
             raise ValueError(f"scenario {scenario.name!r} names groups. sessions changes turnaround and late starts for every list alike")
 
     # ---- question 6: which mixes use the time best --------------------------------------------------------
-    commonest = sorted(pools, key=lambda name: (-len(pools[name]), _mark(pools[name])))[:_MAX_KINDS]
-    guide, stopped = _guide(history, commonest, length, risk, runs, seed)
+    commonest = sorted(pools, key=lambda name: (-len(pools[name]), history.keys[name]))[:_MAX_KINDS]
+    quickest = max(min(float(pool.mean()) for pool in pools.values()), 1.0)
+    most = int(min(max(_MAX_IN_A_SESSION, np.ceil(length / quickest) + 2), 400))  # more cases than a session of this length could hold
+    guide, stopped = _guide(history, commonest, length, risk, runs, seed, most)
 
     # ---- question 5: how likely an overrun is, booked as now and booked to a rule ---------------------------
     curve = _rule(history, length, runs, seed)
@@ -335,23 +367,23 @@ def sessions(
 
     # the lists as they were really booked, run on what their cases usually take
     replay_runs = min(runs, 400)
-    most = int(min(lists["cases"].max(), _MAX_IN_A_SESSION))
+    longest = int(lists["cases"].max())  # every case of every list is run, however many there are
     own = {}
     if surgeon:  # a surgeon with enough cases of a procedure is replayed on their own times
         for (kind, who), group in data.groupby(["kind", "surgeon"], sort=True):
             if len(group) >= _MIN_CASES:
                 own[(kind, who)] = group["minutes"].to_numpy()
     replay = _History({**pools, **{f"{kind}\x00{who}": pool for (kind, who), pool in own.items()}}, gaps, lists["late"].to_numpy(), shares)
-    drawn, drawn_gaps, drawn_late = replay.draw(replay_runs, most, seed)
+    drawn, drawn_gaps, drawn_late = replay.draw(replay_runs, longest, seed)
     expected_chance = np.zeros(count_sessions)
     for row, (_, cases) in zip(count(), by_session):
         finish = drawn_late.copy()
         taken = dict.fromkeys(replay.pools, 0)
-        for kind, who in zip(cases["kind"].to_numpy()[:most], cases["surgeon"].to_numpy()[:most] if surgeon else [None] * most):
+        for kind, who in zip(cases["kind"].to_numpy(), cases["surgeon"].to_numpy() if surgeon else [None] * len(cases)):
             name = f"{kind}\x00{who}" if (kind, who) in own else kind
             finish = finish + drawn[name][:, taken[name]]
             taken[name] += 1
-        finish = finish + drawn_gaps[:, : max(min(len(cases), most) - 1, 0)].sum(axis=1)
+        finish = finish + drawn_gaps[:, : len(cases) - 1].sum(axis=1)
         expected_chance[row] = (finish > lists["length"].iloc[row]).mean()
     seen, said = float(lists["overran"].mean()), float(expected_chance.mean())
     spread = float(np.sqrt((expected_chance * (1 - expected_chance)).sum()) / count_sessions)
@@ -362,6 +394,9 @@ def sessions(
     # ---- question 4: how many sessions the activity needs ----------------------------------------------------
     tail = (1 - level) / 2
     rereads = np.random.default_rng([seed, 5])
+    alike = (lists["length"].round() == round(length)).to_numpy()  # sessions planned at the length being planned for
+    now_rate = float(lists.loc[alike, "cases"].mean()) if alike.any() else None
+    too_long = sorted(str(name) for name, pool in pools.items() if pool.mean() > length)
     as_now, to_rule = [], []
     position = pd.Series(np.arange(count_sessions), index=lists["session"])
     of_case = position.loc[data["session"]].to_numpy()  # which session each case is in
@@ -369,18 +404,20 @@ def sessions(
     for _ in range(40):  # the history read again from a resampling of its sessions, to see how far the answers move
         times = np.bincount(rereads.integers(0, count_sessions, size=count_sessions), minlength=count_sessions)  # how often each session is drawn
         again = np.repeat(np.arange(count_cases), times[of_case])
-        as_now.append(float((lists["cases"].to_numpy() * times).sum() / count_sessions))
+        if (times * alike).sum():
+            as_now.append(float((lists["cases"].to_numpy() * times * alike).sum() / (times * alike).sum()))
         reread_pools = {name: (minutes[again][kind_of[again] == name] if (kind_of[again] == name).any() else pools[name]) for name in pools}
         reread_gaps = gap_of[again]
         reread = _History(reread_pools, reread_gaps[~np.isnan(reread_gaps)], np.repeat(lists["late"].to_numpy(), times), shares)
         to_rule.append(_choose(_rule(reread, length, 300, seed), risk)["cases per session"])
-    now_low, now_high = np.quantile(as_now, [tail, 1 - tail])
+    now_low, now_high = np.quantile(as_now, [tail, 1 - tail]) if as_now else (np.nan, np.nan)
     rule_low, rule_high = np.quantile(to_rule, [tail, 1 - tail])
 
     # ---- what was found ---------------------------------------------------------------------------------------
     over = lists.loc[lists["overran"], "over"]
     headline = {
         "sessions": count_sessions, "cases": count_cases, "cases per session": round(float(lists["cases"].mean()), 2),
+        **({f"cases per session, in sessions of {length:g} minutes": round(now_rate, 2)} if lengths.size > 1 and now_rate is not None else {}),
         "share of session time spent operating": round(float(lists["operating"].sum() / lists["length"].sum()), 3),
         "share of sessions that overran": round(seen, 3),
         "minutes over, when a session overran": round(float(over.mean()), 1) if len(over) else 0.0,
@@ -392,15 +429,21 @@ def sessions(
         "cases per session range": span(rule_low, rule_high),
         "chance of overrun booked that way": round(float(chosen["chance of overrun"]), 3),
     }
+    usable = reached and not too_long  # a rule that misses the risk asked for, or cannot book some of the work, is not recommended
+    withheld = (f"not given: {', '.join(too_long)} " + ("takes" if len(too_long) == 1 else "take") + f" longer on average than a session of {length:g} minutes" if too_long else
+                f"not given: no amount of time left free brings the chance of overrun to {risk:.0%}")
     if needed is not None:
         headline["treatments per week to deliver"] = float(needed)
-        headline["sessions per week needed, booked as now"] = float(needed / lists["cases"].mean())
-        headline["booked as now range"] = span(needed / now_high, needed / now_low)
-        if chosen["cases per session"] > 0:
+        if now_rate is None:
+            headline["sessions per week needed, booked as now"] = f"not given: no session in the table was planned at {length:g} minutes"
+        else:
+            headline["sessions per week needed, booked as now"] = float(needed / now_rate)
+            headline["booked as now range"] = span(needed / now_high, needed / now_low)
+        if usable and chosen["cases per session"] > 0:
             headline["sessions per week needed, booked to the rule"] = float(needed / chosen["cases per session"])
             headline["booked to the rule range"] = span(needed / rule_high, needed / rule_low) if rule_low > 0 else "not given: some readings of the history fit no case at all"
         else:
-            headline["sessions per week needed, booked to the rule"] = "not given: no case fits the session at this risk"
+            headline["sessions per week needed, booked to the rule"] = withheld
 
     details = {}
     rows = []
@@ -412,8 +455,10 @@ def sessions(
                "minutes to book, with the gap after": float(pool.mean() + typical_gap)}
         if planned:
             booked_now = data.loc[data["kind"] == name, "planned"]
-            row["minutes booked now, on average"] = float(booked_now.mean()) if booked_now.notna().any() else np.nan
-            row["booked less taken"] = row["minutes booked now, on average"] - row["minutes on average"]
+            known = booked_now.notna()  # only where a booked time was recorded: the comparison is case by case
+            row["cases with a booked time"] = int(known.sum())
+            row["minutes booked now, on average"] = float(booked_now[known].mean()) if known.any() else np.nan
+            row["booked less taken"] = float((booked_now[known] - data.loc[booked_now.index[known], "minutes"]).mean()) if known.any() else np.nan
         rows.append(row)
     durations = pd.DataFrame(rows)
     if not procedure:
@@ -440,7 +485,7 @@ def sessions(
                    "chance of overrun": float(best["chance of overrun"]), "share of the session used": float(best["share of the session used"]),
                    "change in cases per session": float(best["cases per session"] - chosen["cases per session"]),
                    "chance of overrun with the buffer unchanged": float(same_buffer["chance of overrun"])}
-            if needed is not None and best["cases per session"] > 0:
+            if needed is not None and best["cases per session"] > 0 and best["chance of overrun"] <= risk and not too_long:
                 row["sessions per week needed"] = float(needed / best["cases per session"])
             rows.append(row)
         details["scenarios"] = pd.DataFrame(rows)
@@ -462,9 +507,11 @@ def sessions(
         "overran more often than their cases' usual times say they should, a check fails.",
         f"Every case that was booked is taken to happen. Cancellations on the day and patients who do not arrive are not in this version, "
         "so cases per session, and the sessions an amount of activity needs, are a little optimistic.",
-        f"The booking rule is: book each procedure at the minutes it takes on average plus the average gap, allow for the average late start, "
-        f"and stop when the next case would leave less than the buffer free. The buffer given is the least, in steps of {_STEP} minutes, that "
-        f"brings the chance of overrun to {risk:.0%} for the present mix of cases, on a session of {length:g} minutes.",
+        f"The booking rule is: take the work as it comes, in the proportions the history shows; book each case at the minutes its procedure "
+        f"takes on average plus the average gap, allowing for the average late start; and when the next case would leave less than the buffer "
+        f"free, close the session and open the next with that case. No case is dropped for being awkward to fit, so the cases done are in the "
+        f"proportions of the work. The buffer given is the least, in steps of {_STEP} minutes, that brings the chance of overrun to {risk:.0%} "
+        f"on a session of {length:g} minutes.",
         f"The booking guide combines the {len(commonest)} commonest " + ("procedures" if procedure else "kinds of case") + ". A mix is listed when it fits at the "
         "risk accepted and one more case of any of them would not.",
         f"Ranges come from reading the history 40 times over from a resampling of its sessions. For a procedure with up to {_REREAD_UP_TO} cases, "
@@ -483,8 +530,9 @@ def sessions(
         assumptions.append(f"The booking guide stopped after weighing up {_MAX_MIXES:,} mixes that fit. With cases this short against a session this long, it is not complete.")
     if needed is not None:
         assumptions.append(
-            "Sessions needed are the treatments a week divided by cases per session: as the lists are booked now, and as the rule would book "
-            "the same mix of cases. Both take every session to be of the length planned for."
+            f"Sessions needed are the treatments a week divided by cases per session: as sessions of {length:g} minutes were booked in the table, "
+            "and as the rule would book the same mix of cases. The activity is taken to have the mix of procedures the table has: if "
+            "what is waiting is a different mix, the sessions needed are different too."
         )
     assumptions += notes
 
@@ -532,6 +580,12 @@ def sessions(
             "all do" if astray == 0 else f"{astray} sessions have a case more than twelve hours outside the planned session. Check that {session!r} names one list on one day",
         ),
     ]
+    if too_long:
+        checks.append(Check(
+            "every procedure fits in a session", False,
+            ", ".join(too_long) + (" takes" if len(too_long) == 1 else " take") + f" longer on average than the {length:g} minutes planned for. Such a case "
+            "is booked on its own and overruns; no sessions needed are given for a rule that cannot book all of the work",
+        ))
     if len(guide) == 0:
         checks.append(Check("some mix of cases fits the session", False, f"no single case of the commonest procedures fits {length:g} minutes with a {risk:.0%} chance of overrun or less"))
     copied = copied_rows_check(table, len(set(roles.values())))

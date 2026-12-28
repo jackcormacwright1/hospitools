@@ -608,9 +608,15 @@ overrun, against how often they did.
 that a case of that procedure really took, each gap a gap that really
 passed between two cases, and the start is as late as a session really
 started. The share of runs that end after the planned end is the chance of
-overrun. The booking rule books each procedure at its average plus the
-average gap, allows for the average late start, and stops when the next case
-would leave less than the buffer free.
+overrun. The booking rule takes the work as it comes, in the proportions
+the table shows, books each case at its procedure's average plus the average
+gap, allows for the average late start, and when the next case would leave
+less than the buffer free, closes the session and opens the next with that
+case. No case is dropped for being awkward to fit, so what is done is in the
+proportions of the work. "Booked as now" is cases per session in the
+sessions of the length planned for, and is not given if the table has none.
+No sessions needed are given for a rule that misses the risk asked for, or
+when a procedure is longer than the session.
 
 **Needs** ten sessions at the very least; fifty before how often lists
 overran is known at all well.
@@ -618,7 +624,7 @@ overran is known at all well.
 **Will not work when**
 - cases are cancelled on the day or patients do not arrive. Every booked
   case is taken to happen, so cases per session are a little optimistic.
-  Planned for 0.8.1;
+  Planned for 0.8.2;
 - you want to know which patients to book. It says which mixes of procedures
   fit, not who;
 - the order of cases matters, as when a long case must go first. Only the
@@ -629,6 +635,8 @@ overran is known at all well.
 - emergencies interrupt lists, or the constraint is recovery or ward beds
   and not theatre time;
 - sessions are of many lengths. One length is planned for at a time;
+- the work waiting is a different mix of procedures from the work the table
+  shows. Sessions needed assume the table's mix;
 - you want the national measure of theatre use. The share of session time
   spent operating here is cases' own minutes over planned minutes, with no
   cap and no allowance.
