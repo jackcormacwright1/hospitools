@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.3 (unreleased)
+## 0.8.3
 
 Five faults in `sessions` found by review of 0.8.2. Two of them changed
 answers: the stopping rule, and the unchanged-booking column of scenarios.

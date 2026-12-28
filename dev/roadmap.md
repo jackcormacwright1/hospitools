@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.8.2 is on PyPI; 0.8.3 is built and waiting to be released.
+Status at the time of writing: 0.8.3 is on PyPI.
 
 Two rules shape everything below.
 
@@ -312,7 +312,7 @@ Carried forward from this round: the activity needed may be a different mix of p
 
 From the reviewer's plan and not done: replacement patients and the time a cancellation loses; whole sessions lost; a whole-number rota with the chance it completes the work; a test on sessions held back by date; a required mix of completions given by the user; the cost of a deferred case.
 
-## 0.8.3: review fixes (built, not yet released)
+## 0.8.3: review fixes (released)
 
 - [x] A case put off by the stopping rule is booked again until it is done: the mix of work completed is preserved. A permanent property, tested
 - [x] Work that cannot be done is refused, with a check: a procedure the stopping rule never lets start, and a procedure never completed
