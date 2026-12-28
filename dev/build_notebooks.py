@@ -940,6 +940,143 @@ plan.diagnostics()
 """)
 
 
+# ---- 7. theatre sessions: six questions in a row ---------------------------------------------------
+
+start("07_theatre_sessions.ipynb")
+md("""
+# From a waiting list to a theatre plan
+
+Six questions, each one's answer feeding the next.
+
+1. How many patients will be waiting in six months?
+2. How many treatments do we need to deliver?
+3. How many of those are already booked?
+4. How many theatre sessions will the remaining activity require?
+5. What is the chance of those sessions overrunning?
+6. Which combinations of procedures make the best use of the time?
+
+The first three are `waiting_list`. The last three are `sessions`. Both
+tables here are made up, from known rates.
+""")
+code("""
+%matplotlib inline
+import numpy as np
+import pandas as pd
+import hospitools as ht
+from hospitools import Scenario
+
+waiting = ht.synthetic.make_waiting_list(seed=1, scale=0.2)   # about sixty joining a week
+theatres = ht.synthetic.make_theatres(seed=1, weeks=40)
+theatres.cases.head()
+""")
+md("""
+## 1 to 3: the list, the treatments, and what is already booked
+
+Some of those waiting are given a date in the next eight weeks, as a real
+extract would have. The target: no more than 900 waiting in six months,
+eight times in ten.
+""")
+code("""
+rng = np.random.default_rng(0)
+pathways = waiting.pathways.copy()
+still = pathways["ended"].isna()
+pathways["tci_date"] = (waiting.end + pd.to_timedelta(rng.integers(1, 56, len(pathways)), unit="D")).where(still & (rng.random(len(pathways)) < 0.25))
+
+by = waiting.end + pd.Timedelta(weeks=26)
+plan = ht.waiting_list(pathways, start="joined", clock_start="clock_start", end="ended", outcome="outcome", treated="treated",
+                       priority="priority", booked="tci_date", target=900, by=by, confidence=0.8, period_end=waiting.end)
+
+for name in ("waiting now", "chance of meeting the target as now", "treatments per week needed",
+             "already booked per week", "unbooked treatments per week needed"):
+    print(f"{name}: {plan.headline[name]:,.2f}")
+plan.plot();
+""")
+md("""
+Read those three figures together. The total is what has to be delivered.
+Some of it is already in the diary. The rest is what theatres still have to
+find room for, and that is the number to take forward.
+
+## 4: how many sessions that takes
+
+`sessions` learns from cases as they ran: what each procedure takes, the gap
+between cases, and how late lists start. Give it the activity and it says
+how many sessions a week that is.
+""")
+code("""
+columns = dict(session="session_id", start="case_start", end="case_end", session_start="session_start", session_end="session_end",
+               procedure="procedure", surgeon="surgeon", planned="planned_minutes")
+
+theatre = ht.sessions(theatres.cases, **columns, needed=plan.headline["unbooked treatments per week needed"], risk=0.2)
+for name in ("cases per session", "cases per session booked that way", "sessions per week needed, booked as now", "booked as now range",
+             "sessions per week needed, booked to the rule", "booked to the rule range"):
+    print(f"{name}: {theatre.headline[name]}")
+""")
+md("""
+Two answers, because it depends how the lists are booked: as they are now,
+or to a rule. The rule is to book each procedure at the time it takes on
+average, with the usual gap after it, and stop when the next case would
+leave less than a set number of minutes free.
+
+## 5: the chance of overrunning
+
+How often lists overran, and what that chance would be at each amount of
+time left free. Leaving more free costs cases.
+""")
+code("""
+print("share of sessions that overran:", theatre.headline["share of sessions that overran"])
+theatre.plot()
+theatre.details["booking rule"].head(8).round(3)
+""")
+md("""
+Can those chances be trusted? The lists as they were really booked are run
+on what their cases usually take, and the share expected to overrun is put
+beside the share that did. If lists overran more than their cases' times
+say they should, cases on a list are not independent, and a check fails.
+""")
+code("""
+theatre.details["replay"].round(3)
+""")
+md("""
+## 6: which mixes of cases use the time best
+
+Every mix of the commonest procedures that fits a session at the risk
+accepted, where one more case of anything would not. Fullest first.
+""")
+code("""
+theatre.details["booking guide"].head(10).round(3)
+""")
+md("""
+What each procedure takes is where the guide comes from. The last columns
+compare what is booked now with what cases took.
+""")
+code("""
+theatre.details["durations"].round(1)
+""")
+md("""
+## What would change it
+
+Shorter gaps between cases, or lists that start on time, fit more cases in
+at the same risk, and so need fewer sessions.
+""")
+code("""
+changed = ht.sessions(theatres.cases, **columns, needed=plan.headline["unbooked treatments per week needed"],
+                      scenarios=[Scenario("gaps a quarter shorter", turnaround=0.75), Scenario("every list starts on time", late_start=0)])
+changed.details["scenarios"].set_index("scenario").T.round(2)
+""")
+md("""
+## What it assumed
+
+The one to keep in mind: every booked case is taken to happen. Cancellations
+on the day are not in this version, so the cases per session are a little
+optimistic and the sessions needed a little low.
+""")
+code("""
+for line in theatre.assumptions:
+    print("-", line)
+theatre.diagnostics()
+""")
+
+
 # ---- write ------------------------------------------------------------------------------------
 
 if __name__ == "__main__":

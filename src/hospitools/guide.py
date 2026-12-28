@@ -21,6 +21,7 @@ _TOOLS = [
     ("data_quality", "Is this table fit to use? Every fault the tools look for, in one report."),
     ("waiting_list", "Where will the waiting list be, who will have waited too long, and what activity reaches a target?"),
     ("waiting_list_counts", "The same, from weekly counts and a snapshot of the list."),
+    ("sessions", "How many theatre sessions does the activity need, how likely are they to overrun, and which mixes of cases use the time best?"),
 ]
 
 
@@ -97,7 +98,7 @@ def demo(path="hospitools-demo") -> Path:
     >>> folder = ht.demo(tempfile.mkdtemp() + "/demo")  # doctest: +ELLIPSIS
     Wrote ...
     >>> sorted(p.name for p in folder.iterdir())
-    ['01_first_look.ipynb', '02_your_own_table.ipynb', '03_more_tools.ipynb', '04_emergency_department.ipynb', '05_change_and_targets.ipynb', '06_waiting_lists.ipynb', 'GUIDE.md', 'START_HERE.md', 'data']
+    ['01_first_look.ipynb', '02_your_own_table.ipynb', '03_more_tools.ipynb', '04_emergency_department.ipynb', '05_change_and_targets.ipynb', '06_waiting_lists.ipynb', '07_theatre_sessions.ipynb', 'GUIDE.md', 'START_HERE.md', 'data']
     """
     from importlib import resources
 

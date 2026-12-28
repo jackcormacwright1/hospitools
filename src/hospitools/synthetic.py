@@ -774,3 +774,124 @@ def make_waiting_list(seed: int = 0, weeks: int = 104, start: str = "2025-04-07"
     pathways = pathways[["pathway_id", "joined", "clock_start", "ended", "outcome", "priority", "specialty"]]
     truth["treatments_by_week"] = pd.DataFrame(done[run_in:], columns=names).assign(week=first + np.arange(weeks) * week)
     return WaitingList(pathways=pathways, truth=truth, start=first, end=last)
+
+
+# ---- theatre sessions --------------------------------------------------------------------------
+
+_DEFAULT_THEATRE_TRUTH: dict[str, Any] = {
+    "sessions_per_week": 20.0,
+    "session_minutes": 240,
+    # what each procedure takes: its average in minutes, and how spread out it is (standard deviation over average)
+    "procedures": {
+        "Cataract": {"share": 0.40, "minutes": 28.0, "spread": 0.30},
+        "Hernia repair": {"share": 0.22, "minutes": 55.0, "spread": 0.35},
+        "Knee arthroscopy": {"share": 0.16, "minutes": 45.0, "spread": 0.30},
+        "Hip replacement": {"share": 0.14, "minutes": 95.0, "spread": 0.25},
+        "Bowel resection": {"share": 0.08, "minutes": 150.0, "spread": 0.30},
+    },
+    "surgeons": {"A": 0.90, "B": 0.95, "C": 1.0, "D": 1.0, "E": 1.05, "F": 1.15},  # each one's times against the average
+    "turnaround_minutes": 14.0,
+    "share_starting_on_time": 0.55,
+    "minutes_late_when_late": 16.0,
+    "booked_to_fill_minutes": 235,  # the planner stops when the booked times and gaps reach this
+}
+
+
+@dataclass
+class Theatres:
+    """Generated theatre lists, made one case at a time.
+
+    Attributes
+    ----------
+    cases
+        One row per case: its session (``session_id``, with the session's
+        planned ``session_start`` and ``session_end``), when it started and
+        ended (``case_start``, ``case_end``), the ``procedure``, the
+        ``surgeon``, and the minutes it was booked for (``planned_minutes``).
+    truth
+        The parameters everything was drawn from.
+    """
+
+    cases: pd.DataFrame
+    truth: dict[str, Any] = field(repr=False)
+
+    def __repr__(self) -> str:
+        return f"<synthetic theatres: {self.cases['session_id'].nunique():,} sessions, {len(self.cases):,} cases>"
+
+
+def make_theatres(seed: int = 0, weeks: int = 52, start: str = "2025-04-07", scale: float = 1.0) -> Theatres:
+    """Generate theatre lists with known durations, turnaround and late starts.
+
+    Each session is four hours, morning or afternoon, and belongs to one
+    surgeon. A planner fills it from the procedures in their usual
+    proportions, booking each at a round figure near its average, until the
+    booked times reach the end. The day then runs: the first case starts on
+    time or late, each case takes a time drawn for that procedure and that
+    surgeon, and a gap follows it.
+
+    It is made by different code from ``sessions``, so that the tool can be
+    tested against it.
+
+    Parameters
+    ----------
+    seed
+        Same seed, same lists.
+    weeks
+        How many weeks of lists.
+    start
+        The Monday of the first week, or the Monday before the date given.
+    scale
+        Multiplies the number of sessions a week. 0.25 is quick, for tests.
+
+    Examples
+    --------
+    >>> import hospitools as ht
+    >>> made = ht.synthetic.make_theatres(seed=1, weeks=4)
+    >>> list(made.cases.columns)
+    ['session_id', 'session_start', 'session_end', 'case_start', 'case_end', 'procedure', 'surgeon', 'planned_minutes']
+    """
+    seed = whole_number(seed, "seed", minimum=0)
+    weeks = whole_number(weeks, "weeks", minimum=1)
+    if not isinstance(scale, (int, float)) or not 0 < scale < float("inf"):
+        raise ValueError("scale must be a positive number")
+    truth = {key: ({k: (dict(v) if isinstance(v, dict) else v) for k, v in value.items()} if isinstance(value, dict) else value) for key, value in _DEFAULT_THEATRE_TRUTH.items()}
+    truth["sessions_per_week"] *= scale
+    monday = pd.Timestamp(start).normalize()
+    monday -= pd.Timedelta(days=monday.day_of_week)
+    planning, running = (np.random.default_rng([seed, 30 + k]) for k in range(2))
+    names = list(truth["procedures"])
+    shares = [truth["procedures"][name]["share"] for name in names]
+    surgeons = list(truth["surgeons"])
+    rows, number = [], 0
+    for week in range(weeks):
+        for _ in range(max(int(planning.poisson(truth["sessions_per_week"])), 1)):
+            number += 1
+            day = monday + pd.Timedelta(days=7 * week + int(planning.integers(0, 5)))
+            opens = day + (pd.Timedelta(hours=8, minutes=30) if planning.random() < 0.5 else pd.Timedelta(hours=13, minutes=30))
+            closes = opens + pd.Timedelta(minutes=truth["session_minutes"])
+            surgeon = surgeons[int(planning.integers(0, len(surgeons)))]
+            booked, total = [], 0.0
+            while True:  # the planner adds cases until the booked times reach the end
+                name = names[int(planning.choice(len(names), p=shares))]
+                slot = 5 * round(truth["procedures"][name]["minutes"] / 5)
+                extra = slot + (truth["turnaround_minutes"] if booked else 0)
+                if total + extra > truth["booked_to_fill_minutes"]:
+                    if booked:
+                        break
+                    continue  # too long to be the only case: try another
+                booked.append((name, slot))
+                total += extra
+            on_time = running.random() < truth["share_starting_on_time"]
+            clock = opens + pd.Timedelta(minutes=float(running.uniform(0, 4) if on_time else 4 + running.exponential(truth["minutes_late_when_late"] - 4)))
+            for name, slot in booked:
+                about = truth["procedures"][name]
+                sigma = np.sqrt(np.log(1 + about["spread"] ** 2))
+                minutes = float(running.lognormal(np.log(about["minutes"] * truth["surgeons"][surgeon]) - sigma**2 / 2, sigma))
+                ends = clock + pd.Timedelta(minutes=minutes)
+                rows.append((f"S{number:05d}", opens, closes, clock, ends, name, surgeon, slot))
+                clock = ends + pd.Timedelta(minutes=float(running.gamma(4.0, truth["turnaround_minutes"] / 4.0)))
+    cases = pd.DataFrame(rows, columns=["session_id", "session_start", "session_end", "case_start", "case_end", "procedure", "surgeon", "planned_minutes"])
+    for column in ("case_start", "case_end"):
+        cases[column] = cases[column].dt.round("s")
+    cases = cases.sort_values(["session_start", "session_id", "case_start"], kind="stable", ignore_index=True)
+    return Theatres(cases=cases, truth=truth)

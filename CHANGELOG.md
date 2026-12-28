@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.8.0 (unreleased)
+
+Theatre sessions.
+
+### Added
+
+- **`ht.sessions`: how many sessions does the activity need, how likely are
+  they to overrun, and which mixes of cases use the time best?** One row per
+  case that was done: its session, when it started and ended, and when the
+  session was planned to start and end; optionally the procedure, the
+  surgeon and the minutes it was booked for.
+  - **How the lists ran**: cases per session, the share of session time
+    spent operating, how often and by how much sessions overran, late
+    starts, and the time between cases. One row per session in the table.
+  - **Sessions needed.** Give `needed=` a number of treatments a week, such
+    as `unbooked treatments per week needed` from `waiting_list`, and it
+    says how many sessions that takes, with a range: booked as the lists
+    are now, and booked to a rule.
+  - **The booking rule and its trade-off.** Book each procedure at the
+    minutes it takes on average plus the average gap, allow for the average
+    late start, and stop when the next case would leave less than a buffer
+    free. `details["booking rule"]` gives the chance of overrun and the
+    cases per session for every buffer; the headline gives the least buffer
+    that meets the `risk` accepted.
+  - **A booking guide**: every mix of the commonest procedures that fits a
+    session at that risk, where one more case of anything would not,
+    fullest first.
+  - **Durations**: what each procedure takes, the time that covers most
+    cases, what to book it at, and, with `planned=`, what is booked now.
+    With `surgeon=`, where a surgeon's times differ from the procedure's.
+  - **A replay.** The lists as they were really booked are run on what
+    their cases usually take, and the share expected to overrun is put
+    beside the share that did. If lists overran more than chance allows,
+    cases on a list are not independent and a check fails, saying which way
+    the chances here are wrong.
+  - A booked list is run by drawing times cases really took, gaps that
+    really passed and late starts that really happened. Nothing is fitted
+    to a curve. Random numbers are chosen by the data, so renaming
+    procedures changes no number.
+- **`Scenario` has two new settings** for sessions: `turnaround` multiplies
+  the time between cases and `late_start` multiplies how late lists start.
+  Other tools refuse them by name. Existing scenarios are unchanged.
+- **`ht.synthetic.make_theatres`**: theatre lists made one case at a time by
+  separate code, with known durations by procedure and surgeon, turnaround
+  and late starts.
+- A seventh tutorial notebook, `07_theatre_sessions.ipynb`, which takes the
+  six questions in a row from a waiting list to a theatre plan.
+
+### How it tested
+
+On lists where every case, gap and late start is fixed, cases per session,
+the buffer, the guide and the sessions needed are the arithmetic exactly.
+On the synthetic lists, each procedure's average is recovered within 8%,
+and the chance of overrun for every mix in the guide is within 0.05 of the
+truth drawn directly from the generator, which gives one surgeon to a
+session where the tool treats cases as independent.
+
+### Known limits
+
+- **Every booked case is taken to happen.** Cancellations on the day and
+  patients who do not arrive are for 0.8.1. Until then cases per session
+  are a little high and sessions needed a little low.
+- Cases on a list are taken to be independent. The replay detects when they
+  are not; it does not correct for it. Its test is on the same lists the
+  durations were learned from.
+- One session length is planned for at a time.
+- It says which mixes of procedures fit, not which patients to book, and
+  the order of cases is not modelled.
+- The guide combines the six commonest procedures.
+
 ## 0.7.3
 
 Six faults in 0.7.2 found by review, all in what was reported or checked.
