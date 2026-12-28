@@ -58,6 +58,8 @@ class _Past:
     booked_in_activity: bool = True  # whether a booked treatment uses one of its week's treatments
     overdue: int = 0  # waiting now with a booked date that has passed
     treated_unavailable: int = 0  # treated in the history before the date they were available from
+    unavailable_now: int = 0  # waiting now with a date they are available from that falls in a later week, booked or not
+    booked_too_soon: int = 0  # waiting now with a booked date before the date they are available from
     marks: list = None  # for each group, numbers that stand for its data: its random numbers are chosen by them
 
     def __post_init__(self):
@@ -65,6 +67,10 @@ class _Past:
             self.pick_exposure = self.exposure
         if self.marks is None:
             self.marks = _marks(self)
+
+    def joined(self) -> np.ndarray:
+        """(history weeks, classes, weeks waited): everybody who joined in each week, whether or not they could be treated in it."""
+        return self.added if self.added_held is None else self.added + self.added_held.sum(axis=3)
 
     def everyone(self) -> np.ndarray:
         """(classes, weeks waited): everybody waiting now, whether or not they are booked or available."""
@@ -89,8 +95,7 @@ def _digest(*arrays) -> tuple[int, int]:
 
 def _history_of(past: _Past, members) -> tuple:
     """Everything known about some classes, in a form that does not depend on what they are called."""
-    added = past.added[:, members] + (past.added_held[:, members].sum(axis=3) if past.added_held is not None else 0)
-    return past.everyone()[members], past.exposure[:, members], past.treated[:, members], past.removed[:, members], added
+    return past.everyone()[members], past.exposure[:, members], past.treated[:, members], past.removed[:, members], past.joined()[:, members]
 
 
 def _marks(past: _Past) -> list:
@@ -129,6 +134,8 @@ def _lay_out(data: pd.DataFrame, now: pd.Timestamp, history: int, thresholds, ho
     wait_now = weeks_until(free_from, moment) if free_from is not None else np.zeros(len(data), dtype=int)
     has_date = open_now & ~np.isnat(dated) & (dated >= moment) if dated is not None else np.zeros(len(data), dtype=bool)
     overdue = int((open_now & ~np.isnat(dated) & (dated < moment)).sum()) if dated is not None else 0
+    not_yet = int((open_now & (wait_now > 0)).sum())
+    too_soon_booked = int((has_date & ~np.isnat(free_from) & (dated < free_from)).sum()) if free_from is not None and dated is not None else 0
     in_history = (start >= first) & (start < moment)
     furthest = max(int(wait_at_joining[in_history].max(initial=0)), int(wait_now[open_now & ~has_date].max(initial=0)))
     slots = min(furthest, horizon) + 1 if furthest else 0  # how far ahead anyone has to be held back, in weeks
@@ -184,7 +191,7 @@ def _lay_out(data: pd.DataFrame, now: pd.Timestamp, history: int, thresholds, ho
 
     # Within a group, classes are put in an order given by their data, so that what a priority is called decides nothing.
     past = _Past(now, classes, group_of, groups, current, exposure, treated, removed, added, sizes, over, labelled, pick_exposure,
-                 held_now, added_held, reserved, booked_in_activity, overdue, too_soon, marks=[])
+                 held_now, added_held, reserved, booked_in_activity, overdue, too_soon, not_yet, too_soon_booked, marks=[])
     keys = [_digest(*_history_of(past, np.array([c]))) for c in range(len(classes))]
     order = np.array(sorted(range(len(classes)), key=lambda c: (group_of[c], keys[c], c)))
     past.classes = classes.iloc[order].reset_index(drop=True)
@@ -584,7 +591,7 @@ def _answer(past: _Past, *, table, roles, start, end, clock_start, outcome, trea
         out[f"{n} weeks or more upper"] = np.r_[np.full(used + 1, np.nan), high[1:]]
 
     # ---- what the history shows ------------------------------------------------------------------
-    per_week = {"added": past.added.sum() / used, "treated": past.treated.sum() / used, "removed": past.removed.sum() / used}
+    per_week = {"added": past.joined().sum() / used, "treated": past.treated.sum() / used, "removed": past.removed.sum() / used}
     waiting_now = int(past.everyone().sum())
     last = f"{edges[-1]:%Y-%m-%d}"
     headline = {"waiting now": waiting_now}
@@ -611,7 +618,7 @@ def _answer(past: _Past, *, table, roles, start, end, clock_start, outcome, trea
         with_date = int(past.reserved.sum()) if past.reserved is not None else 0
         headline["waiting now with a date booked"] = with_date
     if available_from:
-        headline["waiting now and not yet available"] = int(past.held_now.sum()) if past.held_now is not None else 0
+        headline["waiting now and not yet available"] = past.unavailable_now
 
     details = {}
     if booked and past.reserved is not None:
@@ -623,7 +630,7 @@ def _answer(past: _Past, *, table, roles, start, end, clock_start, outcome, trea
             rows.append({"week ending": pd.NaT, "booked": int(per_group[weeks:].sum())})
         details["bookings"] = pd.DataFrame(rows)
         tight = [(edges[used + t + 1], past.groups[g], int(inside[t, g]), int(usual[:, g].max())) for t in range(weeks) for g in range(len(past.groups)) if inside[t, g] > usual[:, g].max()]
-    flows = pd.DataFrame({"week ending": edges[1 : used + 1], "added": past.added.sum(axis=(1, 2)), "treated": past.treated.sum(axis=(1, 2)),
+    flows = pd.DataFrame({"week ending": edges[1 : used + 1], "added": past.joined().sum(axis=(1, 2)), "treated": past.treated.sum(axis=(1, 2)),
                           "removed": past.removed.sum(axis=(1, 2)), "waiting at the end": past.sizes[1:].sum(axis=1)})
     if not labelled:
         flows = flows.drop(columns="treated").rename(columns={"removed": "left"})
@@ -638,20 +645,21 @@ def _answer(past: _Past, *, table, roles, start, end, clock_start, outcome, trea
         "crossing within 13 weeks": [int(by_age[max(n - 13, 0) : n].sum()) for n in thresholds],
     })
 
-    overall = past.treated.sum() / max(past.exposure.sum(), 1)
+    overall = past.treated.sum() / max(past.pick_exposure.sum(), 1)
     profiles = {}
-    for name, happened, title in (("pick", past.treated, "treated"), ("leave", past.removed, "removed" if labelled else "left")):
+    present = "on the list and available in a week" if available_from else "on the list in a week"
+    for name, happened, at_risk, title in (("pick", past.treated, past.pick_exposure, "treated"), ("leave", past.removed, past.exposure, "removed" if labelled else "left")):
         rows = []
         for c, cuts in enumerate(rates.bands):
             members = np.flatnonzero(past.group_of == past.group_of[c]) if rates.pooled[c] else np.array([c])
             for low_age, top_age in zip(cuts[name], np.r_[cuts[name][1:], len(ages)]):
-                on_list = past.exposure[:, members, low_age:top_age].sum() / used
+                on_list = at_risk[:, members, low_age:top_age].sum() / used  # the same people the engine learned the rate from
                 if on_list == 0:
                     continue
                 events = happened[:, members, low_age:top_age].sum() / used
                 row = {"group": past.classes["group"][c], "priority": past.classes["priority"][c],
                        "weeks waited": f"{low_age} to {top_age - 1}" if top_age < len(ages) else f"{low_age} or more",
-                       "on the list in a week": round(on_list, 1), f"{title} in a week": round(events, 1),
+                       (present if name == "pick" else "on the list in a week"): round(on_list, 1), f"{title} in a week": round(events, 1),
                        f"chance of being {title} in a week" if title != "left" else "chance of leaving in a week": events / on_list}
                 if name == "pick":
                     row["against the list as a whole"] = (events / on_list) / overall if overall else np.nan
@@ -660,9 +668,9 @@ def _answer(past: _Past, *, table, roles, start, end, clock_start, outcome, trea
         profile = pd.DataFrame(rows)
         for column, used_column in (("group", group), ("priority", priority)):
             if not used_column:
-                profile = profile.drop(columns=column)
+                profile = profile.drop(columns=column, errors="ignore")  # nothing to drop when nobody was ever at risk
         if not rates.pooled.any():
-            profile = profile.drop(columns="rates shared with its group")
+            profile = profile.drop(columns="rates shared with its group", errors="ignore")
         profiles[name] = profile
     if counts:
         pass  # counts cannot show who was treated at each length of wait
@@ -676,7 +684,7 @@ def _answer(past: _Past, *, table, roles, start, end, clock_start, outcome, trea
         end_by_group = np.quantile(base.waiting[:, -1], [0.5, tail, 1 - tail], axis=0)
         details["by group"] = pd.DataFrame({
             "group": past.groups, "waiting now": past.sizes[-1],
-            "added per week": [past.added[:, past.group_of == g].sum() / used for g in range(len(past.groups))],
+            "added per week": [past.joined()[:, past.group_of == g].sum() / used for g in range(len(past.groups))],
             **({"treated per week": [past.treated[:, past.group_of == g].sum() / used for g in range(len(past.groups))]} if labelled else {}),
             f"waiting on {last}": np.round(end_by_group[0]).astype(int), "lower": end_by_group[1], "upper": end_by_group[2],
         })
@@ -747,8 +755,22 @@ def _answer(past: _Past, *, table, roles, start, end, clock_start, outcome, trea
                 low, high = (low, half) if tried[half] >= confidence else (half, high)
             needed = high
         ladder = sorted(tried)
+        # Those with a date before the target date are treated whatever the search tries. What it varies is the rest.
+        dated_by_week = None
+        if past.reserved is not None and past.reserved[:, :, :by_week].sum():
+            dated_by_week = np.stack([past.reserved[past.group_of == g, :, :by_week].sum(axis=(0, 1)) for g in range(len(past.groups))], axis=1)  # (weeks to the date, groups)
+        booked_per_week = 0.0 if dated_by_week is None else float(dated_by_week.sum() / by_week)
+
+        def unbooked(multiplier: float) -> float:
+            """Treatments a week, up to the target date, for people with no date, at this multiple of the history's activity."""
+            if dated_by_week is None or not past.booked_in_activity:
+                return float(per_week["treated"] * multiplier)
+            spare = np.maximum(usual[:, None, :] * multiplier - dated_by_week[None, :, :], 0.0)  # (history weeks, weeks to the date, groups)
+            return float(spare.sum(axis=2).mean())
+
         details["activity needed"] = pd.DataFrame({
-            "treatments per week": [float(per_week["treated"] * m) for m in ladder],  # every digit: two levels can differ in the second decimal
+            "treatments per week": [booked_per_week + unbooked(m) for m in ladder],  # every digit: two levels can differ in the second decimal
+            **({"already booked per week": booked_per_week, "unbooked treatments per week": [unbooked(m) for m in ladder]} if dated_by_week is not None else {}),
             "against now": ladder,
             "chance of meeting the target": [tried[m] for m in ladder],
         })
@@ -763,8 +785,12 @@ def _answer(past: _Past, *, table, roles, start, end, clock_start, outcome, trea
             future = run(activity=needed)
             lately = slice(max(by_week - 4, 0), by_week)
             # not rounded: the chance beside it is the chance at exactly this many, and printing rounds for the eye
-            headline["treatments per week needed"] = float(per_week["treated"] * needed)
-            headline["more than now" if needed >= 1 else "fewer than now"] = float(per_week["treated"] * abs(needed - 1))
+            total = booked_per_week + unbooked(needed)
+            headline["treatments per week needed"] = total
+            if dated_by_week is not None:
+                headline["already booked per week"] = booked_per_week
+                headline["unbooked treatments per week needed"] = unbooked(needed)
+            headline["more than now" if total >= per_week["treated"] else "fewer than now"] = float(abs(total - per_week["treated"]))
             headline["chance with that many"] = round(tried[needed], 2)
             headline["net additions per week approaching the target date"] = round(float((future.added[:, lately] - future.removed[:, lately]).mean()), 1)
         elif helps:
@@ -868,8 +894,10 @@ def _answer(past: _Past, *, table, roles, start, end, clock_start, outcome, trea
         assumptions.append(
             f"The search multiplies treatments in every week" + (f" and every {group!r}" if group else "") + " by the same amount, "
             f"keeps the order of treatment as {order!r}, and looks for the least that meets the target in {confidence:.0%} of futures. "
-            "The least tried is no treatments at all. "
-            f"The target is judged at the end of the first week to finish on or after {as_moment(by, 'by'):%Y-%m-%d}: {edges[used + by_week]:%Y-%m-%d}."
+            "The least tried is no treatments at all"
+            + (" beyond those already booked: someone with a date before the target date is treated whatever is tried, so the treatments "
+               "needed are those already booked, averaged over the weeks to that date, and the rest. " if booked and past.reserved is not None and past.reserved[:, :, :by_week].sum() else ". ")
+            + f"The target is judged at the end of the first week to finish on or after {as_moment(by, 'by'):%Y-%m-%d}: {edges[used + by_week]:%Y-%m-%d}."
         )
     if "net additions per week approaching the target date" in headline:
         assumptions.append(
@@ -913,7 +941,7 @@ def _answer(past: _Past, *, table, roles, start, end, clock_start, outcome, trea
             "additions and " + ("treatments" if labelled else "exits") + " were at much the same level throughout" if not steady else
             "; ".join(steady) + ". The forecast carries on the average of the two, which is neither. Shorten history= to learn from the recent level alone",
         ),
-        *([] if counts else [Check(
+        *(counts["checks"] if counts else [Check(
             "nobody waiting has been on the list far longer than anyone who left",
             stale == 0,
             "none" if stale == 0 else
@@ -935,6 +963,13 @@ def _answer(past: _Past, *, table, roles, start, end, clock_start, outcome, trea
             f"{past.overdue} people still waiting have a date in {booked!r} before {now:%Y-%m-%d}. Either they were treated and the end "
             "was not recorded, or the date was missed. They are treated here as waiting with no date",
         ))
+        if available_from:
+            checks.append(Check(
+                "nobody is booked before the date they are available from", past.booked_too_soon == 0,
+                "none" if past.booked_too_soon == 0 else
+                f"{past.booked_too_soon} people waiting have a date in {booked!r} that is before their date in {available_from!r}. The two "
+                "cannot both be right. The booking is kept: they are treated on the booked date",
+            ))
         checks.append(Check(
             "no week has more booked than the history ever treated in a week", not tight,
             "none" if not tight else
@@ -1339,7 +1374,27 @@ def waiting_list_counts(
     long_waits[-1] = [current[0, n:].sum() for n in thresholds]
     classes = pd.DataFrame({"group": ["all"], "priority": ["all"]})
     past = _Past(now, classes, np.array([0]), ["all"], current, exposure, treated, removed, added, sizes[:, None], long_waits, True)
-    names = dict(when=when, additions=additions, treatments=treatments, removals=removals, weeks_waited=weeks_waited, waiting=waiting, snapshot_rows=len(snapshot))
+    # Whoever has waited less than k weeks joined in the last k, so there cannot be more of them than joined then.
+    recent, joined_lately = np.cumsum(current[0, :used]), np.cumsum(joined[::-1])
+    recent = np.r_[recent, np.full(used - len(recent), recent[-1])] if len(recent) < used else recent
+    too_many = np.flatnonzero(recent > joined_lately)
+    extra = [
+        Check(
+            "recent waits fit within recent additions", len(too_many) == 0,
+            "at every length of wait, no more people have waited less than that than joined in that time" if len(too_many) == 0 else
+            f"{int(recent[too_many[0]])} people in the snapshot have waited less than {int(too_many[0]) + 1} week" + ("s" if too_many[0] else "")
+            + f", and only {int(joined_lately[too_many[0]])} joined in that time. The snapshot and the counts are not of the same list, "
+            "or the weeks waited are not counted from joining it. The forecast uses both as given",
+        ),
+        Check(
+            "the snapshot is at the end of a complete final week", now == last_week + WEEK,
+            f"the last week starts on {last_week:%Y-%m-%d} and the snapshot is seven days later" if now == last_week + WEEK else
+            f"the last week starts on {last_week:%Y-%m-%d} and the snapshot is on {now:%Y-%m-%d}, {(now - last_week).days} days later. Its "
+            "counts are taken as a whole week ending at the snapshot, so every week of the history is read as ending on that day "
+            "of the week. Give the counts up to the snapshot, or the snapshot at the week's end",
+        ),
+    ]
+    names = dict(when=when, additions=additions, treatments=treatments, removals=removals, weeks_waited=weeks_waited, waiting=waiting, snapshot_rows=len(snapshot), checks=extra)
     return _answer(
         past, table=table, roles=roles, start=when, end=None, clock_start=None, outcome=None, treated=True, priority=None, urgent_first=None,
         group=None, thresholds=thresholds, weeks=weeks, used=used, order="longest first", target=target, over=over, within=within, by=by,

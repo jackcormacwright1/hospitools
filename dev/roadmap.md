@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.7.2 is on PyPI.
+Status at the time of writing: 0.7.2 is on PyPI; 0.7.3 is built and waiting to be released.
 
 Two rules shape everything below.
 
@@ -180,6 +180,7 @@ the whole set of tools is there to be described.
 | 0.7.0 | Waiting lists: pathways, the three orders, removals, thresholds, forecast, activity search |
 | 0.7.1 | Review fixes for waiting lists |
 | 0.7.2 | Waiting lists: booked and unavailable patients, input from counts; review fixes |
+| 0.7.3 | Review fixes for bookings, availability and counts |
 | 0.8.0 | Sessions: theatre lists first, clinics as a second mode |
 | 0.9.0 | A write-up from any result, and a local app for people who do not use Python |
 | 0.10.0 | Tools that feed each other |
@@ -270,6 +271,12 @@ Raised by a second review and not done here, with where each goes:
 Decided: a booked treatment uses one of its week's treatments by default. The activity learned from the history already includes everyone who was booked, so adding the booked on top would count them twice.
 
 Still deferred: a changing mix of additions by age and priority; removals aimed at an age or a group; groups that share capacity; cancelled and moved bookings; counts with groups, or with a snapshot in bands; successive snapshots, from which the order of treatment could be learned without pathways.
+
+## 0.7.3: review fixes (built, not yet released)
+
+- [x] Six faults in what 0.7.2 reported or checked, each with a test: held arrivals missing from reported additions; bookings hiding the total activity needed; the profile's denominator; booked before available; an impossible snapshot; a snapshot part-way through a week
+
+Carried to sessions: the split of activity needed into already booked and the rest is the figure a theatre plan takes from a waiting list.
 
 ## 0.8.0: sessions
 

@@ -492,7 +492,10 @@ week that treats ten leaves seven for the draw. `booked_in_activity=False`
 treats the booked on top instead. If more are booked in a week than the
 history has ever treated in one, all are still treated and a check fails.
 Dates in the history are not used, and new bookings are not forecast: the
-weekly draw stands for them.
+weekly draw stands for them. With a target, the treatments needed are given
+in three figures: the total a week, how many of those are already booked
+before the target date, and the rest. A booking before the date someone is
+available from is kept, and a check fails.
 
 **Needs** at least eight weeks of history and someone still waiting; a
 quarter or more is better, and a check says when there is less.
@@ -551,7 +554,10 @@ does not depend on the order and is not affected.
 
 **Needs** eight weeks of counts, a quarter or more being better, and a
 snapshot of the same list at the end of the last of them. If working back
-from the snapshot would empty the list below nothing, it is refused.
+from the snapshot would empty the list below nothing, it is refused. Two
+checks fail when the two tables do not fit: more people in the snapshot with
+a short wait than joined in that time, and a snapshot taken part-way through
+the last week.
 
 **Will not work when**
 - you have one row per pathway. Use `waiting_list`: it learns the order
