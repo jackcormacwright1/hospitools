@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.7.3 is on PyPI.
+Status at the time of writing: 0.7.3 is on PyPI; 0.8.0 is built and waiting to be released.
 
 Two rules shape everything below.
 
@@ -181,7 +181,9 @@ the whole set of tools is there to be described.
 | 0.7.1 | Review fixes for waiting lists |
 | 0.7.2 | Waiting lists: booked and unavailable patients, input from counts; review fixes |
 | 0.7.3 | Review fixes for bookings, availability and counts |
-| 0.8.0 | Sessions: theatre lists first, clinics as a second mode |
+| 0.8.0 | Sessions: theatre lists, booking rule and guide, sessions needed |
+| 0.8.1 | Sessions: cancellations, the cost of a miss, several lengths |
+| 0.8.2 | Clinics |
 | 0.9.0 | A write-up from any result, and a local app for people who do not use Python |
 | 0.10.0 | Tools that feed each other |
 | 0.11.0 | Presets, documentation and the interface review: the release candidate |
@@ -278,15 +280,30 @@ Still deferred: a changing mix of additions by age and priority; removals aimed 
 
 Carried to sessions: the split of activity needed into already booked and the rest is the figure a theatre plan takes from a waiting list.
 
-## 0.8.0: sessions
+## 0.8.0: sessions (built, not yet released)
 
-- `sessions`: how should lists be booked to use the time without running over? Durations as a spread by procedure and surgeon, turnaround and late starts, many lists simulated under each booking rule. With `refits`
-- A booking guide: which mixes of procedures fit a session at an acceptable risk of overrun
-- Recommended booking times by procedure, against the times now planned
-- Cancellations and patients who do not arrive on the day
-- A synthetic theatre table, simulated by separate code, and a replay check against the lists as they were really booked
-- Then: the cost of each kind of miss; the national capped measure of utilisation by its published definition; clinics as a second mode (appointments, did-not-attends, follow-up ratios, templates)
-- Not in the first version: which patients to book (it needs the waiting list), the order of cases, emergencies interrupting a list, recovery and ward beds
+The six questions an analyst is asked in a row: how many will be waiting; how many treatments that needs; how many are already booked (`waiting_list`); how many sessions the rest takes; how likely they are to overrun; which mixes of cases use the time best (`sessions`).
+
+- [x] `sessions`: lists as they ran, durations by procedure, the booking rule with its whole trade-off, a booking guide, sessions needed for an amount of activity
+- [x] A replay of the lists as they were really booked, as a check on the chances of overrun
+- [x] Recommended booking times by procedure, against the times now planned
+- [x] `Scenario`: `turnaround` and `late_start`, and nothing else. What is compared is otherwise the booking rule, and the result shows every buffer, so there is no `rules=` argument
+- [x] A synthetic theatre table made by separate code
+
+Decided: `Scenario` stays one flat class with its settings documented by simulator. Sessions added two. If clinics need more than two or three, constructors per simulator are reconsidered then.
+
+## 0.8.1: sessions, second part
+
+- [ ] Cancellations on the day and patients who do not arrive, and what to overbook by
+- [ ] The cost of each kind of miss (an overrun minute against an unused one), to choose the risk and not only accept one
+- [ ] Sessions of several lengths planned together
+- [ ] Review fixes for 0.8.0
+
+## 0.8.2: clinics
+
+- [ ] Clinics as a second mode: appointments, did-not-attends, follow-up ratios, templates
+
+Not in any of these: which patients to book (it needs the waiting list and the sessions together: 0.10.0), the order of cases, emergencies interrupting a list, recovery and ward beds, the national capped measure of utilisation.
 
 ## 0.9.0: a write-up and a way in
 

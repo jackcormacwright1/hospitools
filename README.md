@@ -3,13 +3,13 @@
 Analysis and simulation tools for hospital operations, in Python.
 
 Give it your own table, say which columns to use, and get an answer with its
-assumptions and checks attached. Thirteen tools so far: bed occupancy,
+assumptions and checks attached. Fourteen tools so far: bed occupancy,
 forecasting, a bed simulator, group comparison, control charts, time-to-event
 summaries, queueing formulas, an emergency department simulator, the effect of
 a change, the chance of meeting a target, a report on whether a table is fit
-to use, and waiting lists from pathways or from counts.
+to use, waiting lists from pathways or from counts, and theatre sessions.
 
-**Status: alpha (0.7).** The tools work and are tested against a synthetic
+**Status: alpha (0.8).** The tools work and are tested against a synthetic
 hospital whose true numbers are known. The interface may still change.
 
 A worked tour is in [examples/first_look.ipynb](examples/first_look.ipynb).
@@ -20,7 +20,7 @@ import hospitools as ht
 
 ht.help()                      # one minute: what it answers, what table you need, when it will not work
 ht.help("guide")               # each tool in detail; ht.help("beds") for one
-ht.demo("hospitools-demo")     # writes both guides, six tutorial notebooks and example data into a new folder
+ht.demo("hospitools-demo")     # writes both guides, seven tutorial notebooks and example data into a new folder
 ```
 
 or, from a terminal, `python -m hospitools` and `python -m hospitools demo hospitools-demo`.
@@ -69,6 +69,7 @@ same way.
 | `ht.data_quality` | Is this table fit to use? |
 | `ht.waiting_list` | Where will the waiting list be, who will have waited too long, and what activity reaches a target? |
 | `ht.waiting_list_counts` | The same, from weekly counts and a snapshot of the list |
+| `ht.sessions` | How many theatre sessions does the activity need, how likely are they to overrun, and which mixes of cases use the time best? |
 
 ### Occupancy against the beds there are
 
@@ -468,6 +469,41 @@ worked out in your dates first. The forecast carries on the level of the weeks
 it learned from, with no season in it. See `ht.help("waiting_list")` for what
 it will not do.
 
+### From a waiting list to a theatre plan
+
+Six questions an analyst is asked in a row, each answer feeding the next:
+how many will be waiting, how many treatments that needs, how many are
+already booked, how many sessions the rest takes, how likely those are to
+overrun, and which mixes of cases use the time best. The first three are
+`waiting_list`; the last three are `sessions`.
+
+```python
+plan = ht.waiting_list(pathways, start="joined", end="ended", outcome="outcome", treated="treated",
+                       booked="tci_date", target=900, by="2027-10-04", period_end="2027-04-05")
+plan.headline["treatments per week needed"]            # 2. in total
+plan.headline["already booked per week"]               # 3. of which already in the diary
+remaining = plan.headline["unbooked treatments per week needed"]
+
+theatres = ht.synthetic.make_theatres(seed=1)          # one row per case, made up, with known durations
+theatre = ht.sessions(theatres.cases, session="session_id", start="case_start", end="case_end",
+                      session_start="session_start", session_end="session_end", procedure="procedure",
+                      needed=remaining, risk=0.2)
+theatre.headline["sessions per week needed, booked to the rule"]   # 4.
+theatre.details["booking rule"]                        # 5. the chance of overrun for each amount of time left free
+theatre.details["booking guide"]                       # 6. the mixes of cases that fill a session at that risk
+```
+
+One row per case: which session it was on, when it started and ended, and
+when the session was planned to start and end. A booked list is run many
+times on what cases of each procedure really took, the gaps that really
+passed between cases and how late lists really started; the share of runs
+that end late is its chance of overrun. `details["replay"]` runs the lists
+as they were really booked and puts the share expected to overrun beside the
+share that did, which is the test of whether those chances can be believed.
+
+Every booked case is taken to happen: cancellations on the day come in
+0.8.1. It says which mixes of procedures fit, not which patients to book.
+
 ## Charts
 
 Every result draws its own chart with `result.plot()`.
@@ -557,7 +593,7 @@ the right answer known.
 
 ## Planned
 
-Theatre sessions and clinics next, then a written report
+Cancellations on the day and clinics next, then a written report
 from any result and a local app for people who do not use Python. The plans are in
 [dev/](dev/README.md), and changes are listed in [CHANGELOG.md](CHANGELOG.md).
 

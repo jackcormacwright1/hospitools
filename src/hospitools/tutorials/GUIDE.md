@@ -571,3 +571,64 @@ the last week.
 - you want specialties forecast together. Run it once for each;
 - the year has a season, or activity changed during the counts: as for
   `waiting_list`.
+
+## sessions
+
+**Question.** How many theatre sessions does an amount of activity need, how
+likely are they to overrun, and which mixes of cases use the time best?
+
+**Table.** One row per case that was done. `session` says which list it was
+on, the same on every case of that list. `start` and `end` are when the case
+started and finished. `session_start` and `session_end` are when the session
+was planned to start and end, the same on every case of a session.
+`procedure` is what was done; each procedure with ten cases gets durations
+of its own, and the rest share one set. `surgeon` and `planned` (the minutes
+each case was booked for) are optional.
+
+**Other inputs.** `risk` is the chance of a session overrunning that you
+accept, 0.2 for one list in five. `session_length` is the minutes to plan
+for, the commonest in the table unless given. `needed` is treatments a week
+to deliver, for instance the figure `waiting_list` gives for a target.
+`scenarios` change the time between cases (`Scenario(turnaround=0.8)`) and
+how late lists start (`Scenario(late_start=0.5)`).
+
+**Gives.** One row per session as it ran: cases, minutes operating, how late
+it started, how far past the planned end it finished. In the headline: how
+often sessions overran, the time to leave free for the risk accepted, the
+cases per session that gives, and, with `needed`, the sessions a week it
+takes, booked as now and booked to the rule. `details["durations"]`: what
+each procedure takes and what to book it at, against what is booked now.
+`details["booking rule"]`: for each amount of time left free, the chance of
+overrun and the cases per session. `details["booking guide"]`: the mixes of
+cases that fill a session at the risk accepted, fullest first.
+`details["replay"]`: how often the lists as they were booked should have
+overrun, against how often they did.
+
+**How it works.** A booked list is run many times. Each case takes a time
+that a case of that procedure really took, each gap a gap that really
+passed between two cases, and the start is as late as a session really
+started. The share of runs that end after the planned end is the chance of
+overrun. The booking rule books each procedure at its average plus the
+average gap, allows for the average late start, and stops when the next case
+would leave less than the buffer free.
+
+**Needs** ten sessions at the very least; fifty before how often lists
+overran is known at all well.
+
+**Will not work when**
+- cases are cancelled on the day or patients do not arrive. Every booked
+  case is taken to happen, so cases per session are a little optimistic.
+  Planned for 0.8.1;
+- you want to know which patients to book. It says which mixes of procedures
+  fit, not who;
+- the order of cases matters, as when a long case must go first. Only the
+  time the whole list takes is modelled;
+- cases on a list run slow together, as with one slow surgeon or a late
+  anaesthetist. Cases are taken to be independent; the replay check fails
+  when lists overran more often than that allows;
+- emergencies interrupt lists, or the constraint is recovery or ward beds
+  and not theatre time;
+- sessions are of many lengths. One length is planned for at a time;
+- you want the national measure of theatre use. The share of session time
+  spent operating here is cases' own minutes over planned minutes, with no
+  cap and no allowance.

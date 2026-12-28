@@ -14,12 +14,13 @@ from hospitools.guide import demo, help  # noqa: A004 - ht.help() is the name a 
 from hospitools.occupancy import occupancy
 from hospitools.queueing import queue
 from hospitools.scenarios import Scenario
+from hospitools.sessions import sessions
 from hospitools.results import Check, Result
 from hospitools.spc import spc
 from hospitools.trajectory import trajectory
 from hospitools.waiting_list import waiting_list, waiting_list_counts
 
-__version__ = "0.7.3"
+__version__ = "0.8.0.dev0"
 
 __all__ = [
     "Check",
@@ -42,6 +43,7 @@ __all__ = [
     "occupancy",
     "queue",
     "resolve_columns",
+    "sessions",
     "set_style",
     "spc",
     "synthetic",
