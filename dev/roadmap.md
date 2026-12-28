@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.7.3 is on PyPI; 0.8.0 is built and waiting to be released.
+Status at the time of writing: 0.8.0 is on PyPI.
 
 Two rules shape everything below.
 
@@ -280,7 +280,7 @@ Still deferred: a changing mix of additions by age and priority; removals aimed 
 
 Carried to sessions: the split of activity needed into already booked and the rest is the figure a theatre plan takes from a waiting list.
 
-## 0.8.0: sessions (built, not yet released)
+## 0.8.0: sessions (released)
 
 The six questions an analyst is asked in a row: how many will be waiting; how many treatments that needs; how many are already booked (`waiting_list`); how many sessions the rest takes; how likely they are to overrun; which mixes of cases use the time best (`sessions`).
 
