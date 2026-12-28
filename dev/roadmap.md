@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.8.0 is on PyPI.
+Status at the time of writing: 0.8.0 is on PyPI; 0.8.1 is built and waiting to be released.
 
 Two rules shape everything below.
 
@@ -182,8 +182,9 @@ the whole set of tools is there to be described.
 | 0.7.2 | Waiting lists: booked and unavailable patients, input from counts; review fixes |
 | 0.7.3 | Review fixes for bookings, availability and counts |
 | 0.8.0 | Sessions: theatre lists, booking rule and guide, sessions needed |
-| 0.8.1 | Sessions: cancellations, the cost of a miss, several lengths |
-| 0.8.2 | Clinics |
+| 0.8.1 | Review fixes for sessions |
+| 0.8.2 | Sessions: cancellations, the cost of a miss, several lengths, staff |
+| 0.8.3 | Clinics: templates, staff, overdue follow-ups |
 | 0.9.0 | A write-up from any result, and a local app for people who do not use Python |
 | 0.10.0 | Tools that feed each other |
 | 0.11.0 | Presets, documentation and the interface review: the release candidate |
@@ -292,16 +293,28 @@ The six questions an analyst is asked in a row: how many will be waiting; how ma
 
 Decided: `Scenario` stays one flat class with its settings documented by simulator. Sessions added two. If clinics need more than two or three, constructors per simulator are reconsidered then.
 
-## 0.8.1: sessions, second part
+## 0.8.1: review fixes (built, not yet released)
+
+- [x] The booking rule carries forward the case that does not fit: nothing is dropped, and the cases booked are in the proportions of the work. A permanent property, tested
+- [x] "Booked as now" from sessions of the length planned for; identical pools told apart; no figure for a rule that misses its risk or cannot book all the work; the guide and replay with any number of cases; booked times compared case by case
+
+Carried forward from this round: the activity needed may be a different mix of procedures from the table's (take the mix from the waiting list: 0.10.0).
+
+## 0.8.2: sessions, second part
 
 - [ ] Cancellations on the day and patients who do not arrive, and what to overbook by
 - [ ] The cost of each kind of miss (an overrun minute against an unused one), to choose the risk and not only accept one
 - [ ] Sessions of several lengths planned together
-- [ ] Review fixes for 0.8.0
+- [ ] Surgeon and anaesthetist sessions from theatre sessions, and back
 
-## 0.8.2: clinics
+## 0.8.3: clinics
 
-- [ ] Clinics as a second mode: appointments, did-not-attends, follow-up ratios, templates
+- [ ] Templates from pathways: firsts and follow-ups a week by stream, for baseline demand and for catching up, with the follow-ups that catching up will generate later
+- [ ] Did-not-attends and overbooking; slots held for urgent work sized to a busy week
+- [ ] To staff and from staff: sessions a week and whole-time equivalents by group, from inputs with no defaults
+- [ ] Overdue follow-ups under each template; the share of templated sessions that really run; what pooling lists would do
+
+The order of 0.8.2 and 0.8.3 is not settled.
 
 Not in any of these: which patients to book (it needs the waiting list and the sessions together: 0.10.0), the order of cases, emergencies interrupting a list, recovery and ward beds, the national capped measure of utilisation.
 

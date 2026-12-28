@@ -1,5 +1,65 @@
 # Changelog
 
+## 0.8.1 (unreleased)
+
+Nine faults in `sessions` found by review of 0.8.0. The first changes its
+main answer.
+
+### Fixed
+
+- **The booking rule dropped the cases that were awkward to fit, and so
+  claimed capacity that does not exist.** When a case would not fit, the
+  session was closed and that case was thrown away; the next session
+  started from a fresh draw. Long procedures were lost more often than
+  short ones. With 108 twenty-minute cases and 12 four-hour cases a week,
+  where 21 four-hour sessions is the least that perfect packing allows, it
+  said 18.7, with every check passing. On the tutorial lists cataracts were
+  49% of what it booked against 44% of the work, and bowel resections 2.6%
+  against 4.7%. A case that does not fit now opens the next session, so
+  every case is done and the cases booked are in the proportions of the
+  work. On the tutorial the rule's cases per session go from 3.41 to 3.17
+  and its sessions needed from 15.2 to 16.3, against 16.5 as booked now:
+  the saving 0.8.0 showed was almost all this fault.
+- **"Booked as now" pooled sessions of every length.** With four-hour
+  sessions of eight cases and eight-hour sessions of sixteen, the sessions
+  of four hours needed for 48 treatments came out as four; it is six. Only
+  sessions planned at the length asked for are counted, and if the table
+  has none, no figure is given.
+- **Two procedures with the same recorded times ran slow together.** Their
+  random numbers were chosen by their data alone, so identical data meant
+  identical numbers: a list of one of each, where each takes 90 or 140
+  minutes, overran in half the runs where the truth is a quarter. Pools
+  with the same data are now told apart, and the replay is affected the
+  same way.
+- **Sessions needed were given for a rule that missed the risk asked for.**
+  Where no buffer brings the chance of overrun down to `risk`, the check
+  failed but the headline still divided by a rule with a 40% chance. The
+  figure is now withheld, with the reason, as it is when a procedure takes
+  longer on average than the session.
+- **A procedure longer than the session vanished from the workload.** It is
+  now booked on its own, counted, and named in a failed check.
+- **A session that fits exactly forty cases crashed the booking guide**, and
+  **the replay ignored cases after the fortieth.** Both now look as far as a
+  session of that length could hold.
+- **Booked times were compared with all cases, not those that had one.**
+  `booked less taken` is now case by case, where a booked time is recorded,
+  with a count of how many that is. Infinite booked minutes are refused.
+
+### Added
+
+- A permanent property, tested on four sets of lists: over many sessions,
+  the share of each procedure booked equals its share of the work coming
+  in, within 1.5 points.
+
+### Changed
+
+- **Every figure from the booking rule moves**: the buffer, cases per
+  session booked that way, sessions needed booked to the rule, and the
+  scenario table. The booking guide and how the lists ran do not, apart
+  from mixes that include two procedures with identical times.
+- The assumptions now say that sessions needed take the activity to have
+  the table's mix of procedures.
+
 ## 0.8.0
 
 Theatre sessions.

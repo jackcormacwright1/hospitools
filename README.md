@@ -502,7 +502,7 @@ as they were really booked and puts the share expected to overrun beside the
 share that did, which is the test of whether those chances can be believed.
 
 Every booked case is taken to happen: cancellations on the day come in
-0.8.1. It says which mixes of procedures fit, not which patients to book.
+a later release. It says which mixes of procedures fit, not which patients to book.
 
 ## Charts
 

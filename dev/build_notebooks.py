@@ -1013,9 +1013,15 @@ for name in ("cases per session", "cases per session booked that way", "sessions
 """)
 md("""
 Two answers, because it depends how the lists are booked: as they are now,
-or to a rule. The rule is to book each procedure at the time it takes on
-average, with the usual gap after it, and stop when the next case would
-leave less than a set number of minutes free.
+or to a rule. The rule takes the work as it comes, books each procedure at
+the time it takes on average with the usual gap after it, and when the next
+case would leave less than a set number of minutes free, closes the session
+and starts the next one with that case. Nothing is left out for being
+awkward to fit, so the cases done are in the proportions of the work.
+
+Here the two answers are close. These lists are already booked about as
+full as a one-in-five chance of overrun allows, so a different rule buys
+little: the gain has to come from somewhere else, such as shorter gaps.
 
 ## 5: the chance of overrunning
 
