@@ -1062,7 +1062,10 @@ md("""
 ## What would change it
 
 Shorter gaps between cases, or lists that start on time, fit more cases in
-at the same risk, and so need fewer sessions.
+at the same risk, and so need fewer sessions. That is the list booked afresh
+by someone who knows of the change. The last row is the other way to take
+the gain: the lists booked exactly as they are now, with only the day going
+better, overrun less often.
 """)
 code("""
 changed = ht.sessions(theatres.cases, **columns, needed=plan.headline["unbooked treatments per week needed"],
@@ -1106,7 +1109,10 @@ completed, but the list overruns whenever all five come, which is 0.9 to the
 fifth, 59% of the time. At one list in five that rules the fifth case out.
 
 Overrun alone hides part of the trade. If the list must stop on time, five
-bookings complete 3.9 and put 0.6 of a patient off each session.
+bookings complete 3.9 and put 0.6 of a patient off each session. That
+patient is the first booked into the next list, so the same work is done in
+the end: a stopping rule is paid for in sessions, never by quietly doing a
+different mix of cases.
 """)
 code("""
 stopping = ht.sessions(by_hand, session="list", start="started", end="ended", session_start="opens", session_end="closes",

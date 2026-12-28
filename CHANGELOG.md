@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.8.3 (unreleased)
+
+Five faults in `sessions` found by review of 0.8.2. Two of them changed
+answers: the stopping rule, and the unchanged-booking column of scenarios.
+
+### Fixed
+
+- **The stopping rule could change which work was done.** With
+  `late_finish=False`, a case put off was counted and then forgotten. Long
+  cases are the ones put off, so short cases stood in for them, and the
+  sessions needed were for a different mix of work than was asked for. In
+  the reviewer's example, where no long case could ever start, 0.8.2 gave
+  93 sessions a week and a clean result for work that cannot be done. A case
+  put off is now the first booked into the next session, and again until it
+  is done, so the cases completed stay in the proportions of the work. It is
+  a permanent property of the simulator, with a test. On a synthetic
+  year of theatre lists with one booking in ten not going ahead, 50
+  treatments a week under the stopping rule now need 16.3 sessions where
+  0.8.2 said 15.3.
+- **Work that cannot be done is said to be so.** A procedure too long, at
+  its average, to start even when a session begins at its earliest is never
+  started under the stopping rule. Then no buffer, cost or number of
+  sessions is given, no reading of the history counts towards the ranges,
+  and the check "the stopping rule lets every procedure start" fails. A
+  scenario that starts lists on time can make the work possible again, and
+  its row then has figures where the baseline has none.
+- **"Chance of overrun with the booking unchanged" rebooked the lists.** It
+  held the buffer and let the cases be chosen again under the scenario. It
+  now keeps the lists exactly as the baseline books them and changes only
+  the day. In the tutorial, a quarter off turnaround takes the unchanged
+  lists from 19.7% to 14.4%; 0.8.2 showed 20.3%, the wrong direction.
+- **Procedures that were booked and never completed disappeared** from
+  `details["outcomes"]`, which then added up to fewer bookings than the
+  headline. Such a procedure has no durations to learn. A rare one (under
+  ten bookings) shares the durations of the other rare procedures where
+  there are any. Otherwise it has its own row, the check "every booked
+  procedure has a completed case" fails, and no rule or number of sessions
+  is given. It no longer sets the absence rate used for other procedures.
+- **Ranges left out the uncertainty in attendance.** Where how often
+  bookings do not go ahead is learned from the table, each of the forty
+  readings now learns it again from the bookings on the sessions it drew.
+  An `absent_rate` given stays fixed.
+- **The chart joined different numbers of extra bookings into one line.**
+  There is now one labelled line for each, in both backends.
+
+### Changed
+
+- With a stopping rule, `sessions` takes about three times as long, since
+  each line of work is followed until its put-off cases are done. Without
+  one, results are identical to 0.8.2 apart from the two scenario columns
+  and the ranges where absence is learned.
+- The scenarios table has `extra cases booked` where some bookings do not
+  go ahead.
+
 ## 0.8.2
 
 Bookings that do not go ahead, extra bookings, a stopping rule and costs in

@@ -506,7 +506,7 @@ With one row per booking and a column saying what became of it
 a booking does not go ahead is learned and booked for. Each way of booking,
 with or without an extra case, is then shown with the cases it books and
 completes, its chance of overrun, and the minutes over and unused.
-`late_finish=False` applies a stopping rule and counts the cases put off;
+`late_finish=False` applies a stopping rule: a case put off is booked first into the next session, so the same work is done in more sessions;
 `overrun_cost`, `unused_cost` and `session_cost` price each way of booking,
 and nothing is priced unless you give them. A table of completed cases alone
 cannot show absences: every booked case is then taken to happen, unless you
