@@ -141,6 +141,7 @@ def _guide(history: _History, kinds: list, length: float, risk: float, runs: int
 
 
 _QUEUE = 64  # cases put off that one line of work can hold waiting to be booked again
+_PATIENCE = 6  # bookings made, for each case in a line of work, before giving up on following the line to its end
 
 
 def _never_started(history: _History, length: float, scenario: Scenario = BASELINE) -> list:
@@ -203,6 +204,14 @@ def _rule(history: _History, length: float, runs: int, seed: int, scenario: Scen
     at, bookings, again = (np.zeros(shape, dtype=int) for _ in range(3))
     queue = np.zeros((*shape, _QUEUE), dtype=int)
     head, waiting, held = (np.zeros(shape, dtype=int) for _ in range(3))
+    lost = np.zeros(shape, dtype=bool)  # a line of work that had more cases put off than it could hold
+    kept = planned_on is not None and not late_finish
+    if kept:
+        # The lists are held as the booking office's own day would leave them. A case goes back to be booked again when
+        # that day would have turned it away, and not when the changed day does: otherwise the changed day would
+        # rebook the lists after it, and the comparison would stop being of the same lists.
+        _, usual_gaps, usual_lates = history.draw(chains, line, seed, planned_on, starts=line)
+        usual_end, usual_ran = np.zeros(shape), np.zeros(shape, dtype=bool)
     if not late_finish:
         comes_back = np.random.default_rng([seed, 7, *_mark(whole)]).random((chains, line))  # whether a case put off comes the next time
     if booked:
@@ -219,7 +228,7 @@ def _rule(history: _History, length: float, runs: int, seed: int, scenario: Scen
         return values[:, step][None, :] if late_finish else values[each, case]
 
     always, never = np.ones(shape, dtype=bool), np.zeros(shape, dtype=bool)
-    for step in range(line if late_finish else 3 * line):
+    for step in range(line if late_finish else _PATIENCE * line):
         if late_finish:
             active, back, case = always, never, None
         else:
@@ -264,7 +273,17 @@ def _rule(history: _History, length: float, runs: int, seed: int, scenario: Scen
         # on to the next: a case put off, or one that came back and then did not attend, waits for the session after
         head, waiting, again = head + (back & active), waiting - (back & active), again + (back & active)
         at, bookings = at + (~back & active), bookings + active
-        returns = (stopped | (active & back & ~here)) & (waiting + held < _QUEUE)
+        again_later = stopped
+        if kept:
+            usual_ran &= ~closing
+            usual_start = np.where(usual_ran, usual_end + usual_gaps[each, (bookings - 1) % line], usual_lates[each, session % line])
+            again_later = active & here & (usual_start + of(expected) > length)
+            usual_goes = active & here & ~again_later
+            usual_end = np.where(usual_goes, usual_start + of(actual), usual_end)
+            usual_ran |= usual_goes
+        due = again_later | (active & back & ~here)
+        lost |= due & (waiting + held >= _QUEUE)
+        returns = due & (waiting + held < _QUEUE)
         if returns.any():
             queue[way[returns], chain[returns], ((head + waiting + held) % _QUEUE)[returns]] = case[returns]
             held = held + returns
@@ -276,6 +295,10 @@ def _rule(history: _History, length: float, runs: int, seed: int, scenario: Scen
         "absent per session": per["absent"], "deferred per session": per["deferred"], "share of the session used": per["operating"] / length,
         "minutes unused at the end": per["unused"], "mean minutes over per session": per["over"],
     })
+    if not late_finish:
+        # A line of work not followed to its end has done its quick cases and not yet the ones that wait longest, so
+        # what it shows is not the mix of the work. Such a way of booking is marked, and nothing is read off it.
+        curve["work followed to its end"] = ~(lost | (at < line) | (waiting > 0)).any(axis=1)
     if not booked:
         return curve
     return curve, {name: int(by_kind[:, k].sum()) for k, name in enumerate(names)}  # with no buffer: completed, in a session that finished
@@ -287,7 +310,7 @@ def _choose(curve: pd.DataFrame, risk: float, by: str = "completed per session")
     Best is the most cases completed, or the least cost where costs were given; then the fewest extra cases, then the
     least time left free.
     """
-    fine = curve[curve["chance of overrun"] <= risk]
+    fine = curve[(curve["chance of overrun"] <= risk) & (curve["completed per session"] > 0) & curve.get("work followed to its end", True)]
     if not len(fine):
         return None
     order = fine.sort_values([by, "extra cases booked", "minutes left free"], ascending=[by != "completed per session", True, True], kind="stable")
@@ -618,7 +641,8 @@ def sessions(
             curve[f"{unit} per session"] = (session_cost or 0.0) + (overrun_cost or 0.0) * curve["mean minutes over per session"] + (unused_cost or 0.0) * curve["minutes unused at the end"]
             curve[f"{unit} per completed treatment"] = (curve[f"{unit} per session"] / curve["completed per session"]).where(curve["completed per session"] > 0)
         if needed is not None:
-            curve["sessions per week needed"] = (needed / curve["completed per session"]).where((curve["completed per session"] > 0) & (not undone)) if needed else 0.0
+            sound = (curve["completed per session"] > 0) & (not undone) & curve.get("work followed to its end", True)
+            curve["sessions per week needed"] = (needed / curve["completed per session"]).where(sound) if needed else 0.0
             if priced:
                 curve[f"{unit} per week"] = curve["sessions per week needed"] * curve[f"{unit} per session"]
         return curve
@@ -632,18 +656,22 @@ def sessions(
     soonest = float(lates.min()) if len(lates) else 0.0
     never = (f"with the stopping rule a case of {', '.join(stuck)} is never started, since sessions begin {soonest:g} minutes late at the least and "
              + ("it takes" if len(stuck) == 1 else "they take") + f" too long to be expected to end within {length:g} minutes. That work is never completed, so no number of sessions delivers it")
-    undone = (  # why the work cannot all be done, whatever is booked: then nothing is recommended
+    undone = (  # why the work cannot all be done, whatever is booked: then nothing is recommended, in the headline or in any table
         "not given: no case of " + ", ".join(map(str, unobserved)) + " was completed, so nothing shows how long " + ("it takes" if len(unobserved) == 1 else "they take") if unobserved else
+        f"not given: {', '.join(too_long)} " + ("takes" if len(too_long) == 1 else "take") + f" longer on average than a session of {length:g} minutes" if too_long else
         "not given: " + never if stuck else None
     )
     curve = price(_rule(history, length, runs, seed, absent=miss, extras=extras, late_finish=bool(late_finish), most=most), bool(undone))
     within = _choose(curve, risk, judged_by)
-    reached = within is not None  # some way of booking keeps to the risk
+    reached = bool((curve["chance of overrun"] <= risk).any())  # some way of booking keeps to the risk
+    cut_short = int((~curve["work followed to its end"]).sum()) if "work followed to its end" in curve else 0
+    if not undone and reached and within is None:  # every way within the risk was cut short, or completes nothing
+        undone = ("not given: the simulation reached its limit before the work was done. Some cases are put off so often that their lines of work could not be "
+                  "followed to the end, and what was seen by then is not the mix of the work" if cut_short else "not given: no way of booking within the risk completes any case")
     chosen = None if undone else within
-    usable = chosen is not None and not too_long  # a rule that misses the risk asked for, or cannot book some of the work, is not recommended
+    usable = chosen is not None  # a rule that misses the risk asked for, or cannot do all of the work, is not recommended
     least = float(curve["chance of overrun"].min())
-    withheld = undone or (f"not given: {', '.join(too_long)} " + ("takes" if len(too_long) == 1 else "take") + f" longer on average than a session of {length:g} minutes" if too_long else
-                          f"not given: no way of booking tried brings the chance of overrun to {risk:.0%}")
+    withheld = undone or f"not given: no way of booking tried brings the chance of overrun to {risk:.0%}"
 
     # the lists as they were really booked, run on what their cases usually take
     replay_runs = min(runs, 400)
@@ -707,7 +735,7 @@ def sessions(
         reread_gaps, reread_lates = gap_of[again], np.repeat(late_of, times)
         reread_gaps, reread_lates = reread_gaps[~np.isnan(reread_gaps)], reread_lates[~np.isnan(reread_lates)]
         reread = _History(reread_pools, gaps if gap_minutes is not None or not len(reread_gaps) else reread_gaps, reread_lates if len(reread_lates) else lates, shares)
-        if unobserved or never_starts(reread):
+        if unobserved or too_long or never_starts(reread):
             continue
         miss_again = miss
         if relearn:  # from every booking on the sessions drawn, those where nothing went ahead included
@@ -816,6 +844,8 @@ def sessions(
         table_of_outcomes["share that does not go ahead, as used"] = [miss.get(name, np.nan) for name in table_of_outcomes.index]
         details["outcomes"] = table_of_outcomes.rename_axis("procedure").reset_index()
     shown = curve if absences or not late_finish else curve.drop(columns=["extra cases booked", "completed per session", "absent per session", "deferred per session"])
+    if "work followed to its end" in shown and shown["work followed to its end"].all():  # only worth a column when it says something
+        shown = shown.drop(columns="work followed to its end")
     details["booking rule"] = shown
     details["booking guide"] = guide  # all of it: cutting it short is for whoever prints it
     details["replay"] = replayed
@@ -840,7 +870,7 @@ def sessions(
 
         rows = [as_row("baseline", chosen)]
         for scenario in scenarios:
-            blocked = bool(unobserved or never_starts(history, scenario))
+            blocked = bool(unobserved or too_long or never_starts(history, scenario))
             changed = price(_rule(history, length, runs, seed, scenario, absent=miss, extras=extras, late_finish=bool(late_finish), most=most), blocked)
             best = None if blocked else _choose(changed, risk, judged_by)
             row = as_row(scenario.name, best)
@@ -865,14 +895,17 @@ def sessions(
         f"Everything about time is learned from {count_cases:,} cases in {count_sessions:,} sessions as they ran. A case takes from {start!r} to {end!r}; "
         f"a session is planned from {session_start!r} to {session_end!r}, and has overrun if its last case ends after that.",
         "A booked list is run by drawing, for each case, a time that a case of that procedure really took; between cases, a gap that really "
-        "passed between two cases; and at the start, how late a session really started. The order of the cases does not matter to when "
-        "the list finishes, and is not modelled.",
+        "passed between two cases; and at the start, how late a session really started. " + (
+            "The order of the cases does not matter to when the list finishes, and is not modelled." if late_finish else
+            "With a stopping rule the order matters: cases are taken in the order they were booked, with those put off before coming first."),
         "Cases on a list are taken to be independent: a slow first case says nothing about the second. The replay tests this: if lists "
         "overran more often than their cases' usual times say they should, a check fails.",
         f"The booking rule is: take the work as it comes, in the proportions the history shows; book each case at the minutes its procedure "
         f"takes on average plus the average gap, allowing for the average late start; and when the next case would leave less than the buffer "
-        f"free, close the session and open the next with that case. No case is dropped for being awkward to fit. What is booked depends "
-        f"only on those averages, as the history has them: the seed changes how the day runs and never what is booked. Buffers are tried in "
+        f"free, close the session and open the next with that case. No case is dropped for being awkward to fit. " + (
+            "What is booked depends only on those averages, as the history has them: the seed changes how the day runs and never what is booked. " if late_finish else
+            "The averages booked on are as the history has them, and never from the draws; a case the day puts off is booked first into the next list. ") +
+        f"Buffers are tried in "
         f"steps of {_STEP} minutes, on a session of {length:g} minutes.",
         (f"Of the ways of booking with a chance of overrun of {risk:.0%} or less, the one given is the cheapest for each completed treatment, at the costs supplied."
          if priced else f"Of the ways of booking with a chance of overrun of {risk:.0%} or less, the one given completes the most cases; then the fewest extra bookings, then the least time left free."),
@@ -970,7 +1003,8 @@ def sessions(
         ),
         Check(
             "the risk accepted can be reached", reached,
-            (f"leaving {within['minutes left free']:g} minutes free" + (f" and booking {int(within['extra cases booked'])} extra" if absences else "") + f" gives a {within['chance of overrun']:.0%} chance of overrun") if reached else
+            (f"leaving {within['minutes left free']:g} minutes free" + (f" and booking {int(within['extra cases booked'])} extra" if absences else "") + f" gives a {within['chance of overrun']:.0%} chance of overrun") if within is not None else
+            "some way of booking keeps to it, though none can be recommended: see the other checks" if reached else
             f"no way of booking tried, up to half the session left free, brings the chance of overrun below {least:.0%}: "
             "late starts or single long cases overrun a session on their own. No buffer and no sessions needed are given",
         ),
@@ -996,6 +1030,12 @@ def sessions(
             "all do" if astray == 0 else f"{astray} sessions have a case more than twelve hours outside the planned session. Check that {session!r} names one list on one day",
         ),
     ]
+    if cut_short:
+        checks.append(Check(
+            "every line of work was followed to its end", False,
+            f"{cut_short} of {len(curve)} ways of booking reached the simulation's limit with cases still waiting to be booked again. What they show "
+            "by then favours the cases that get done quickly, so they are left out of the recommendation and given no sessions needed or weekly cost",
+        ))
     if unobserved:
         checks.append(Check(
             "every booked procedure has a completed case", False,

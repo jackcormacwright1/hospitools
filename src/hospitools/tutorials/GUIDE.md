@@ -647,7 +647,10 @@ the next session, and again until it is done. So the stopping rule changes
 how many sessions the work takes and never which work is done: overruns
 fall, and are paid for in sessions. A procedure that could never start,
 because it is too long for the earliest a session begins, means the work
-cannot all be done: nothing is recommended and a check says why. The same
+cannot all be done: nothing is recommended, in the headline or in any
+table, and a check says why. So does a procedure longer than the session,
+and a case put off so often that the simulation could not follow the work
+to its end. The same
 holds for a procedure that was booked and never completed, since nothing
 shows how long it takes; a rare one shares the durations of the other rare
 procedures instead.
