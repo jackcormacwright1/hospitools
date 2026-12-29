@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.4 (unreleased)
+## 0.8.4
 
 Four faults in `sessions` found by review of 0.8.3.
 

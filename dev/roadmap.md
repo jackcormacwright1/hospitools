@@ -1,6 +1,6 @@
 # Roadmap
 
-Status at the time of writing: 0.8.3 is on PyPI; 0.8.4 is built and waiting to be released.
+Status at the time of writing: 0.8.4 is on PyPI.
 
 Two rules shape everything below.
 
@@ -319,7 +319,7 @@ From the reviewer's plan and not done: replacement patients and the time a cance
 - [x] Work that cannot be done is refused, with a check: a procedure the stopping rule never lets start, and a procedure never completed
 - [x] Unchanged booking under a scenario keeps the lists; absence relearned in every reading; one chart line for each number of extra bookings
 
-## 0.8.4: review fixes (built, not yet released)
+## 0.8.4: review fixes (released)
 
 - [x] Unchanged booking under a stopping rule: the baseline's day decides which cases are booked again, so the lists compared stay the same lists
 - [x] A line of work not followed to its end is marked, left out of the recommendation and given no sessions or cost, with a check
